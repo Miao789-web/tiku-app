@@ -1061,6 +1061,34 @@
     if (!b) return '';
     return String(dcRound(a / b));
   }
+  /* v1.48.0：精确复核 —— dcCalcAnswer 的结果经 dcRound 只留 2 位小数，答案像 2.004
+     （三位小数）会被算成 2，导致 dcSolveFixes 的改法全被误杀、编辑弹窗不出现改法选项。
+     这里改用分数精确运算，算不出返回 null；dcFrEq 判两个分数是否相等。 */
+  function dcCalcFr(expr) {
+    let s = String(expr || '').trim().replace(/[=＝？?。]+$/, '').replace(/\s/g, '');
+    let m = s.match(/^(\d+)\/(\d+)([+\-−×xX*÷/])(\d+)\/(\d+)$/);
+    if (m) {
+      const A = dcFr(+m[1], +m[2]), B = dcFr(+m[4], +m[5]);
+      let op = m[3];
+      if (op === '−') op = '-'; if (op === '/') op = '÷'; if (op === 'x' || op === 'X' || op === '*') op = '×';
+      if (!A || !B) return null;
+      if (op === '+') return dcFrAdd(A, B);
+      if (op === '-') return dcFrSub(A, B);
+      if (op === '×') return dcFrMul(A, B);
+      return B.n ? dcFrDiv(A, B) : null;
+    }
+    m = s.match(/^(\d+(?:\.\d+)?)([+\-−×xX*÷/])(\d+(?:\.\d+)?)$/);
+    if (!m) return null;
+    const A = dcFrVal(m[1]), B = dcFrVal(m[3]);
+    if (!A || !B) return null;
+    let op = m[2];
+    if (op === '−') op = '-'; if (op === '/') op = '÷'; if (op === 'x' || op === 'X' || op === '*') op = '×';
+    if (op === '+') return dcFrAdd(A, B);
+    if (op === '-') return dcFrSub(A, B);
+    if (op === '×') return dcFrMul(A, B);
+    return B.n ? dcFrDiv(A, B) : null;
+  }
+  function dcFrEq(x, y) { return !!(x && y && x.n * y.d === y.n * x.d); }
 
   /* ---- 编辑答案 · 反推式子 ----
    * 老师填了答案 X、原式 a op b：选保留哪个数，系统改另一个数，使学生算出的答案恰好等于 X。
@@ -1140,9 +1168,11 @@
         else nb = dcFrMul(B, X);                           // ? ÷ B = X → ? = B × X
       }
       if (!nb) return null;
-      const newQ = fmtA(keepFirst ? A : nb) + ' ' + dispOp(op) + ' ' + fmtB(keepFirst ? nb : B) + tail;
-      // 硬校验：改完的式子必须精确算出老师填的答案
-      if (!dcSameNum(dcCalcAnswer(newQ), ansStr)) return null;
+      const sa = fmtA(keepFirst ? A : nb), sb = fmtB(keepFirst ? nb : B);
+      if (sa == null || sb == null) return null;   // 改出来的数不是有限小数，不给这个方案
+      const newQ = sa + ' ' + dispOp(op) + ' ' + sb + tail;
+      // 硬校验：改完的式子必须精确算出老师填的答案（v1.48.0 改分数精确复核，2 位小数截断会误杀 2.004 这类答案）
+      if (!dcFrEq(dcCalcFr(newQ), X)) return null;
       const oldV = keepFirst ? fmtB(B) : fmtA(A);
       const newV = keepFirst ? fmtB(nb) : fmtA(nb);
       return {
@@ -1670,6 +1700,7 @@
     const g = day && day.qs[i];
     if (!g) return;
     opts = opts || {};
+    S._dcPasteUndo = [];   // 本次弹窗的粘贴撤销栈：每次粘贴前把原内容压栈
     const warn = opts.warn;
     const vals = opts.vals || {};
     const fixes = opts.fixes || [];
@@ -1694,24 +1725,25 @@
             esc(f.desc) + '<br><span style="font-weight:400;font-size:12px">式子改为：' + esc(f.newQ) + ' = ' + esc(aNow) + '</span></button>';
         }).join('') +
         '<button class="btn soft block" data-act="dcalc:editSys" data-d="' + di + '" data-i="' + i + '">不改式子，答案用系统算的 ' + esc(vals.computed || '') + '</button>' +
-        '<button class="btn ghost block mt8" data-act="sheet:close">取消</button></div>';
+        '<button class="btn ghost block mt8" data-act="dcalc:editCancel">取消</button></div>';
     } else if (warn) {
       // 不一致且没有可改的方案（改出来除不尽/太怪）→ 只能改回系统答案
       footer = '<div class="row mt12" style="gap:8px">' +
-        '<button class="btn ghost grow" data-act="sheet:close">取消</button>' +
+        '<button class="btn ghost grow" data-act="dcalc:editCancel">取消</button>' +
         '<button class="btn soft grow" data-act="dcalc:editSys" data-d="' + di + '" data-i="' + i + '">用系统答案 ' + esc(vals.computed || '') + '</button>' +
       '</div>';
     } else {
       footer = '<div class="row mt12" style="gap:8px">' +
-        '<button class="btn ghost grow" data-act="sheet:close">取消</button>' +
+        '<button class="btn ghost grow" data-act="dcalc:editCancel">取消</button>' +
         '<button class="btn primary grow" data-act="dcalc:editSave" data-d="' + di + '" data-i="' + i + '">保存修改</button>' +
       '</div>';
     }
     UI.sheet({
       title: '编辑 ' + day.md + ' 第 ' + (i + 1) + ' 题',
+      closeAct: 'dcalc:editCancel',
       body: (warn ? '<div class="card flat" style="background:var(--warn-soft,#fff7e6);border-color:#ffe3b8;margin-bottom:10px">' +
           '<p class="small" style="color:#8a5300">' + esc(warn) + '</p></div>' : '') +
-        '<div class="field"><label>式子</label>' +
+        '<div class="field"><label>式子 <button class="small" style="color:var(--brand);padding:1px 6px" data-act="dcalc:editUndoPaste">↩ 撤销粘贴</button></label>' +
           '<textarea class="textarea" id="dcEq" rows="2">' + esc(qNow) + '</textarea></div>' +
         '<div class="field"><label>答案</label>' +
           '<input class="input" id="dcAnsv" value="' + esc(aNow) + '"></div>' +
@@ -2442,13 +2474,16 @@
     },
 
     sheet(opts) {
+      /* closeAct：点遮罩 / 点「关闭」时触发的动作，默认 sheet:close（直接关）。
+         编辑题弹窗传 dcalc:editCancel——取消只是放弃这一题的修改，回到预览。 */
+      const closeAct = opts.closeAct || 'sheet:close';
       sheetRoot.innerHTML =
-        '<div class="sheet-mask" data-act="sheet:close"></div>' +
+        '<div class="sheet-mask" data-act="' + closeAct + '"></div>' +
         '<div class="sheet">' +
           '<div class="sheet-grab"></div>' +
           '<div class="sheet-h"><h3>' + esc(opts.title || '') + '</h3>' +
             '<span class="sheet-acts">' + (opts.acts || '') +
-            '<button class="x" data-act="sheet:close">关闭</button></span></div>' +
+            '<button class="x" data-act="' + closeAct + '">关闭</button></span></div>' +
           '<div class="sheet-b">' + (opts.body || '') + '</div>' +
         '</div>';
       sheetRoot.classList.add('show');
@@ -9807,6 +9842,23 @@
       plan._openDays = dcOpenDays();   // 记下当前展开的天，编辑保存后还停在那里
       dcEditSheet(plan, +d.d, +d.i);
     },
+    /* v1.48.0：编辑弹窗的「取消」/「关闭」= 只放弃这一题的修改，回到预览（不是取消整个预览） */
+    'dcalc:editCancel': function () {
+      const plan = S.dcalcPlan;
+      if (!plan) { UI.close(); return; }
+      UI.sheet({ title: '一周预览 · 下周一～周五', body: dcalcPlanBody(plan, 'preview', '', plan._openDays || []) });
+    },
+    /* v1.48.0：撤销粘贴 —— 恢复到最近一次粘贴前的内容（式子/答案框，可连续撤销多次） */
+    'dcalc:editUndoPaste': function () {
+      const st = S._dcPasteUndo || [];
+      if (!st.length) { UI.toast('没有可撤销的粘贴（只有粘贴过的内容才能撤回）'); return; }
+      const last = st.pop();
+      const el = document.getElementById(last.id);
+      if (!el) { UI.toast('找不到原输入框，无法撤销'); return; }
+      el.value = last.v;
+      el.focus();
+      UI.toast('已撤销最近一次粘贴', 1800);
+    },
     /* v1.47.0：审阅进度 —— 每天标记「审完了」＋手动保存进度（编辑时也会自动存） */
     'dcalc:dayDone': function (d) {
       const plan = S.dcalcPlan;
@@ -9815,6 +9867,12 @@
       plan.reviewed = plan.reviewed || {};
       plan.reviewed[di] = !plan.reviewed[di];
       plan._openDays = dcOpenDays();
+      /* v1.48.0：标记「已审」→ 当天折叠、下一天自动展开（最后一天审完则只折叠）；
+         取消「已审」→ 展开状态保持不动 */
+      if (plan.reviewed[di]) {
+        plan._openDays = plan._openDays.filter(function (x) { return x !== di; });
+        if (plan.days[di + 1] && plan._openDays.indexOf(di + 1) < 0) plan._openDays.push(di + 1);
+      }
       saveDcalcPlanDraft();
       UI.sheet({ title: '一周预览 · 下周一～周五', body: dcalcPlanBody(plan, 'preview', '', plan._openDays) });
       UI.toast(plan.reviewed[di] ? ('已记为「已审」并保存进度（' + dcalcReviewedN(plan) + '/' + plan.days.length + ' 天）') : '已取消这天的「已审」标记', 2600);
@@ -9847,8 +9905,8 @@
         dcEditApply(plan, di, i, q, ansIn, kindIn, diffIn);
         return;
       }
-      const norm = function (s) { return String(s).replace(/\s/g, '').replace(/−/g, '-'); };
-      if (ansIn && norm(ansIn) !== norm(computed)) {
+      /* v1.48.0：不一致判定改数值比较（dcSameNum）——'2.40' vs '2.4' 这类写法不同但数值相同不再误报 */
+      if (ansIn && !dcSameNum(ansIn, computed)) {
         // 答案与式子不一致：反推「保留哪个数、系统改另一个数」的精确方案，绝不保存错答案
         dcEditSheet(plan, di, i, {
           warn: '你填的答案是「' + ansIn + '」，原式算出是「' + computed + '」。两边对不上，选一个改法（或改回系统答案）。',
@@ -9869,8 +9927,10 @@
       const ansIn = (document.getElementById('dcAnsv').value || '').trim();
       const kindIn = document.getElementById('dcKind').value;
       const diffIn = document.getElementById('dcDiff').value;
-      const computed = dcCalcAnswer(newQ);
-      if (!newQ || computed === '' || !ansIn || !dcSameNum(computed, ansIn)) {
+      /* v1.48.0：复核改用分数精确运算——dcCalcAnswer 只留 2 位小数，16.032÷8=2.004 会被误判成 2 而拦下 */
+      const fr = dcCalcFr(newQ);
+      const X = ansIn ? dcFrVal(ansIn) : null;
+      if (!newQ || !fr || !X || !dcFrEq(fr, X)) {
         UI.toast('这个改法算不出你填的答案，已拦下，请换一个选项', 2800);
         return;
       }
@@ -12389,6 +12449,16 @@
     }
   });
 
+  /* v1.48.0：粘贴撤销 —— 编辑弹窗里往式子/答案框粘贴前，先把粘贴前的内容记进撤销栈 */
+  document.addEventListener('paste', function (e) {
+    const t = e.target;
+    if (t && (t.id === 'dcEq' || t.id === 'dcAnsv')) {
+      S._dcPasteUndo = S._dcPasteUndo || [];
+      S._dcPasteUndo.push({ id: t.id, v: t.value });
+      if (S._dcPasteUndo.length > 20) S._dcPasteUndo.shift();
+    }
+  });
+
   /* 数学键盘：记住最后聚焦的输入框（面板开着时切框，符号就打到新框里） */
   document.addEventListener('focusin', function (e) {
     if (kbTargetOk(e.target)) S.kb.target = e.target;
@@ -12707,7 +12777,7 @@
     poolOrderIdx: poolOrderIdx, poolMarkManual: poolMarkManual, editQImage: editQImage,
     isChoiceType: isChoiceType, choiceToggle: choiceToggle, choiceLettersOf: choiceLettersOf,
     choicePickHtml: choicePickHtml, kbInsert: kbInsert, kbOpen: kbOpen, kbClose: kbClose,
-    dcSolveFixes: dcSolveFixes, dcSameNum: dcSameNum,
+    dcSolveFixes: dcSolveFixes, dcSameNum: dcSameNum, dcCalcFr: dcCalcFr, dcFrVal: dcFrVal, dcFrEq: dcFrEq,   // v1.48.0 精确复核
     autoAssignLessons: autoAssignLessons, syncCatalogLessons: syncCatalogLessons, pointBaseName: pointBaseName,
     lessonAssignSheet: lessonAssignSheet, lessonEditSheet: lessonEditSheet, lessonNamesFromSheet: lessonNamesFromSheet,
     jpLoad: jpLoad, jpSave: jpSave, jpHas: jpHas, jpCmpSheet: jpCmpSheet, jpCmpBox: jpCmpBox,
