@@ -256,6 +256,35 @@
     /* v1.28.0：每日计算配置也进云同步（教室浏览器拉取后能直接看到当天的题） */
     try { Catalog.bumpStamp('dcalc'); scheduleSyncPush(); } catch (e) {}
   }
+
+  /* ---- v1.47.0：一周预览的审阅进度（生成/编辑/标记审完都自动存，下次接着审） ---- */
+  const DCALC_PLAN_KEY = 'tiku.dcalc.planDraft';
+
+  function saveDcalcPlanDraft() {
+    const plan = S.dcalcPlan, draft = S.dcalcDraft;
+    if (!plan || !plan.days || !plan.days.length) return;
+    try {
+      localStorage.setItem(DCALC_PLAN_KEY, JSON.stringify({
+        savedAt: Date.now(),
+        draft: draft || null,
+        plan: {
+          monday: plan.monday, mondayMd: plan.mondayMd,
+          days: plan.days, edits: plan.edits || {},
+          reviewed: plan.reviewed || {}, _openDays: plan._openDays || []
+        }
+      }));
+    } catch (e) { /* 存不下就算了，内存里还在 */ }
+  }
+  function readDcalcPlanDraft() {
+    try { return JSON.parse(localStorage.getItem(DCALC_PLAN_KEY) || 'null'); } catch (e) { return null; }
+  }
+  function clearDcalcPlanDraft() {
+    try { localStorage.removeItem(DCALC_PLAN_KEY); } catch (e) {}
+  }
+  function dcalcReviewedN(plan) {
+    const r = (plan && plan.reviewed) || {};
+    return Object.keys(r).filter(function (k) { return r[k]; }).length;
+  }
   /** 学期标识：8 月起算秋季学期，2–7 月算春季学期 */
   function semKeyOf(dt) {
     const y = dt.getFullYear();
@@ -1725,6 +1754,7 @@
       }
     }
     // 回到预览：保持编辑前展开的那几天（不跳回第一天）
+    saveDcalcPlanDraft();   // v1.47.0：每改一题自动存审阅进度
     UI.sheet({ title: '一周预览 · 下周一～周五', body: dcalcPlanBody(plan, 'preview', '', plan._openDays || []) });
     const kLabel = kindIn ? (function () { const x = DCALC_KINDS.find(function (k) { return k.k === kindIn; }); return ' · 题型：' + (x ? x.l : kindIn); })() : '';
     UI.toast('已更新' + (a ? '，答案：' + a : '（无参考答案）') + kLabel, 2600);
@@ -1734,7 +1764,8 @@
    *  openDays 为要保持展开的天下标——编辑某天的题后回到预览，还停在那一天） */
   function dcalcPlanBody(plan, mode, notes, openDays) {
     const n = plan.days[0] ? plan.days[0].qs.length : 0;
-    const head = '<p class="muted" style="margin-bottom:8px">' + plan.mondayMd + '（周一）开始按顺序发布，每天 ' + n + ' 题；点开每天可浏览题目' + (mode === 'preview' ? '，<b>右侧为参考答案（仅预览时显示，发布后默认隐藏）</b>，每题可点 ✎ 编辑（式子、答案、题型、难度都能改）' : '') + '。' + (notes || '') + '</p>';
+    const revN = dcalcReviewedN(plan);
+    const head = '<p class="muted" style="margin-bottom:8px">' + plan.mondayMd + '（周一）开始按顺序发布，每天 ' + n + ' 题；点开每天可浏览题目' + (mode === 'preview' ? '，<b>右侧为参考答案（仅预览时显示，发布后默认隐藏）</b>，每题可点 ✎ 编辑（式子、答案、题型、难度都能改）。编辑、点「这天审完了」都会自动存进度，中途关掉下次也能接着审' + (revN ? '（已审 ' + revN + '/' + plan.days.length + ' 天）' : '') : '') + '。' + (notes || '') + '</p>';
     const od = openDays || [];
     const days = plan.days.map(function (day, dayIdx) {
       const rows = day.qs.map(function (g, i) {
@@ -1747,15 +1778,25 @@
         return '<div class="dc-q"><span><span class="dc-num">' + (i + 1) + '</span>' + esc(g.q) +
           (g.trap ? '<span class="dc-trap">易错</span>' : '') + '</span>' + ansHtml + editBtn + '</div>';
       }).join('');
+      const rev = !!(plan.reviewed && plan.reviewed[dayIdx]);
+      const dayOps = (mode === 'preview')
+        ? '<div class="row" style="gap:8px;margin:10px 0 4px;align-items:center">' +
+          '<button class="btn ' + (rev ? 'ghost' : 'soft') + ' sm" data-act="dcalc:dayDone" data-d="' + dayIdx + '">' +
+            (rev ? '↺ 取消「已审完」' : '✓ 这天审完了，存进度') + '</button>' +
+          (rev ? '<span class="chip brand">✓ 已审</span>' : '') +
+        '</div>'
+        : '';
       const open = od.indexOf(dayIdx) >= 0 || (mode === 'preview' && dayIdx === 0 && !od.length);
       return '<details class="dc-day"' + (open ? ' open' : '') + '>' +
-        '<summary>' + day.md + ' ' + day.wd + ' · 第 ' + day.week + ' 周' + (day.unit ? ' · ' + esc(day.unit) : '') + '（' + day.qs.length + ' 题）</summary>' + rows + '</details>';
+        '<summary>' + day.md + ' ' + day.wd + ' · 第 ' + day.week + ' 周' + (day.unit ? ' · ' + esc(day.unit) : '') + '（' + day.qs.length + ' 题）' +
+        (rev ? ' <span style="color:var(--ok,#12b76a);font-weight:700">✓已审</span>' : '') + '</summary>' + rows + dayOps + '</details>';
     }).join('');
     let ops = '';
     if (mode === 'preview') {
       ops = '<div class="row mt12" style="gap:8px">' +
-        '<button class="btn ghost grow" data-act="dcalc:preview">↻ 换一批</button>' +
+        '<button class="btn ghost grow" data-act="dcalc:preview" data-fresh="1">↻ 换一批</button>' +
         '<button class="btn primary grow" data-act="dcalc:confirmPlan">✓ 确认，下周一按此开始</button></div>' +
+        '<button class="btn soft block mt8" data-act="dcalc:savePlan">💾 保存审阅进度（下次点「生成一周预览」接着审）</button>' +
         '<button class="btn soft block mt8" data-act="dcalc:export">🖨 导出 / 打印这一周</button>';
     } else {
       ops = '<button class="btn soft block mt12" data-act="dcalc:setup">修改设置</button>' +
@@ -9622,7 +9663,27 @@
           '<button class="small" data-act="dcalc:delNote" data-i="' + i + '" style="color:var(--danger)">删除</button></div>';
       }).join('');
     },
-    'dcalc:preview': async function () {
+    'dcalc:preview': async function (d) {
+      /* v1.47.0：有没审完的预览 → 先问要不要接着审（「↻ 换一批」是明确要重生成，不问） */
+      if (!(d && d.fresh)) {
+        const savedPlan = readDcalcPlanDraft();
+        if (savedPlan && savedPlan.plan && (savedPlan.plan.days || []).length) {
+          const go = await UI.confirm(
+            '有一份没审完的一周预览（保存于 ' + draftTimeStr(savedPlan.savedAt) +
+            '，已审 ' + dcalcReviewedN(savedPlan.plan) + '/' + savedPlan.plan.days.length + ' 天）。\n\n' +
+            '继续上次的审阅吗？\n（点「取消」＝丢弃上次进度，重新生成一批）'
+          );
+          if (go) {
+            S.dcalcDraft = savedPlan.draft || S.dcalcDraft;
+            S.dcalcPlan = savedPlan.plan;
+            S.dcalcPlan._openDays = S.dcalcPlan._openDays || [];
+            UI.sheet({ title: '一周预览 · 下周一～周五', body: dcalcPlanBody(S.dcalcPlan, 'preview', '', S.dcalcPlan._openDays) });
+            UI.toast('已回到上次的审阅进度，接着审就行', 3000);
+            return;
+          }
+          clearDcalcPlanDraft();
+        }
+      }
       // 读当前设置表单（折叠时表单不在 DOM 里 → 回落到已存配置）→ 采集常错计算 → 排一周
       const cfg0 = readDcalcCfg() || {};
       const startEl = document.getElementById('dcStart');
@@ -9668,6 +9729,7 @@
         ((S.dcalcNotes || []).length ? '备注题型<b>' + S.dcalcNotes.map(function (nt) { return esc(nt.t) + '（每天 ' + nt.n + ' 道）'; }).join('、') + '</b>已排在每天最前面。' : '') +
         ((S.dcalcPlan.noteSkipped || []).length ? '<span style="color:var(--danger)">⚠ 备注「' + S.dcalcPlan.noteSkipped.map(esc).join('、') + '」在所选题型里出不出来，已跳过——要么把对应题型勾上，要么改备注。</span>' : '');
       UI.sheet({ title: '一周预览 · 下周一～周五', body: dcalcPlanBody(S.dcalcPlan, 'preview', notes) });
+      saveDcalcPlanDraft();   // v1.47.0：新生成的预览也存进度，中途关掉下次能接着审
     },
     'dcalc:confirmPlan': async function () {
       const draft = S.dcalcDraft, plan = S.dcalcPlan;
@@ -9687,6 +9749,7 @@
         planEdits: plan.edits || {},
         weekKey: wk, weekKinds: weekKinds
       }));
+      clearDcalcPlanDraft();   // v1.47.0：已确认的预览不再是「未审完」，清掉进度草稿
       S.dcalcDraft = null; S.dcalcPlan = null;
       S.dcalcKinds = null; S.dcalcWeak = null; S.dcalcDiff = null; S.dcalcUseBank = null; S.dcalcNotes = null;
       S.dcalc.showAns = false;
@@ -9743,6 +9806,25 @@
       if (!plan) return;
       plan._openDays = dcOpenDays();   // 记下当前展开的天，编辑保存后还停在那里
       dcEditSheet(plan, +d.d, +d.i);
+    },
+    /* v1.47.0：审阅进度 —— 每天标记「审完了」＋手动保存进度（编辑时也会自动存） */
+    'dcalc:dayDone': function (d) {
+      const plan = S.dcalcPlan;
+      if (!plan) return;
+      const di = +d.d;
+      plan.reviewed = plan.reviewed || {};
+      plan.reviewed[di] = !plan.reviewed[di];
+      plan._openDays = dcOpenDays();
+      saveDcalcPlanDraft();
+      UI.sheet({ title: '一周预览 · 下周一～周五', body: dcalcPlanBody(plan, 'preview', '', plan._openDays) });
+      UI.toast(plan.reviewed[di] ? ('已记为「已审」并保存进度（' + dcalcReviewedN(plan) + '/' + plan.days.length + ' 天）') : '已取消这天的「已审」标记', 2600);
+    },
+    'dcalc:savePlan': function () {
+      const plan = S.dcalcPlan;
+      if (!plan) return;
+      plan._openDays = dcOpenDays();
+      saveDcalcPlanDraft();
+      UI.toast('已保存审阅进度（已审 ' + dcalcReviewedN(plan) + '/' + plan.days.length + ' 天），下次点「生成一周预览」会问你是否接着审', 3600);
     },
     /* 式子 + 答案 + 题型 + 难度一起保存；答案与式子算出的不一致时先让老师选以哪个为准 */
     'dcalc:editSave': async function (d) {
