@@ -1727,7 +1727,7 @@
     // 回到预览：保持编辑前展开的那几天（不跳回第一天）
     UI.sheet({ title: '一周预览 · 下周一～周五', body: dcalcPlanBody(plan, 'preview', '', plan._openDays || []) });
     const kLabel = kindIn ? (function () { const x = DCALC_KINDS.find(function (k) { return k.k === kindIn; }); return ' · 题型：' + (x ? x.l : kindIn); })() : '';
-    UI.toast('已更新，答案：' + a + kLabel, 2600);
+    UI.toast('已更新' + (a ? '，答案：' + a : '（无参考答案）') + kLabel, 2600);
   }
 
   /** 一周计划预览 / 查看内容（mode='preview' 时带确认按钮；notes 为附加说明；
@@ -9745,7 +9745,7 @@
       dcEditSheet(plan, +d.d, +d.i);
     },
     /* 式子 + 答案 + 题型 + 难度一起保存；答案与式子算出的不一致时先让老师选以哪个为准 */
-    'dcalc:editSave': function (d) {
+    'dcalc:editSave': async function (d) {
       const plan = S.dcalcPlan;
       if (!plan) return;
       const di = +d.d, i = +d.i;
@@ -9755,7 +9755,16 @@
       const diffIn = document.getElementById('dcDiff').value;
       if (!q) { UI.toast('式子不能为空'); return; }
       const computed = dcCalcAnswer(q);
-      if (computed === '') { UI.toast('算不出答案：请输入一步加减乘除或分数式（如 3.6+2.7、1/2+1/4）', 2800); return; }
+      if (computed === '') {
+        /* v1.46.0：不是一步加减乘除/分数式（如面积文字题）也能存——确认一下就按编辑的保存 */
+        const msg = ansIn
+          ? '这道式子算不出答案（不是一步加减乘除或分数式）。\n将按你填的答案「' + ansIn + '」保存。\n\n确定按编辑的保存吗？'
+          : '这道式子算不出答案（不是一步加减乘除或分数式），且没有填参考答案。\n\n确定按编辑的保存吗？';
+        const go = await UI.confirm(msg);
+        if (!go) return;
+        dcEditApply(plan, di, i, q, ansIn, kindIn, diffIn);
+        return;
+      }
       const norm = function (s) { return String(s).replace(/\s/g, '').replace(/−/g, '-'); };
       if (ansIn && norm(ansIn) !== norm(computed)) {
         // 答案与式子不一致：反推「保留哪个数、系统改另一个数」的精确方案，绝不保存错答案
