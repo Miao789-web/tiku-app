@@ -1388,7 +1388,10 @@
     return { monday: dcDateKey(monday), mondayMd: (monday.getMonth() + 1) + '月' + monday.getDate() + '日', days: days, noteSkipped: noteSkipped };
   }
 
-  /** 组装当前每日计算状态：setup / pending（已确认未开始）/ active / weekDone */
+  /** 组装当前每日计算状态：setup / pending（已确认未开始）/ active / weekDone
+   *  v1.49.0：①本周没结束就确认了下周一的计划 → 本周剩余几天照旧按旧计划出题（prevPlan 快照）；
+   *           ②没提前预览下一周（today > planEnd）→ 沿用上次的题数/题型/难度/时间设置自动排新一期，
+   *             并把新 planStart 写回配置（云同步），保证学生投屏页任何工作日点开都有题。 */
   function dcalcBuild() {
     const cfg = readDcalcCfg();
     const today = new Date();
@@ -1396,15 +1399,47 @@
     if (!cfg || !cfg.grade || cfg.semKey !== semKeyOf(today) || !cfg.confirmed || !cfg.planStart) {
       return { state: 'setup', semNew: !!(cfg && cfg.grade && cfg.confirmed && cfg.semKey && cfg.semKey !== semKeyOf(today)) };
     }
-    const planStart = new Date(cfg.planStart + 'T00:00:00');
-    const planEnd = new Date(planStart);
-    planEnd.setDate(planEnd.getDate() + 4);
-    if (today < planStart) return { state: 'pending', grade: cfg.grade, planStart: cfg.planStart, perDay: cfg.perDay || 5, kindsN: (cfg.kinds || []).length, kindsText: dcKindsSummary(cfg.kinds), weekNo: dcWeekNoOf(cfg.startDate), weekSaved: cfg.weekKey === dcWeekKeyOf(cfg.startDate), diffL: dcDiffLabel(cfg.diff), trapN: dcTrapCount(cfg.diff, cfg.perDay) };
-    if (today > planEnd) return { state: 'weekDone', grade: cfg.grade };
-    const idx = dcWorkdayIndex(planStart, today);
-    const set = dcDaySet(cfg, idx, today);
+    let eff = cfg;
+    let startD = new Date(cfg.planStart + 'T00:00:00');
+    const endD = new Date(startD); endD.setDate(endD.getDate() + 4);
+    if (today > endD) {
+      /* 自动续期：从计划结束后的下一个周一开始排新一期（隔了多周就逐周推进），种子按开始日期变化 → 每期都是新题 */
+      let ns = dcNextMonday(endD);
+      for (let i = 0; i < 400; i++) {
+        const e4 = new Date(ns); e4.setDate(e4.getDate() + 4);
+        if (today <= e4) break;
+        ns = dcNextMonday(e4);
+      }
+      const nsKey = dcDateKey(ns);
+      if (cfg.planStart !== nsKey) {
+        eff = Object.assign({}, cfg, { planStart: nsKey, planSeed: String(cfg.planSeed || '') + '|' + nsKey, planEdits: {} });
+        saveDcalcCfg(eff);   // 写回并云同步：教室浏览器拉到新配置后投屏页也有题
+      }
+      startD = ns;
+    }
+    if (today < startD) {
+      /* 已确认了未来的计划，但旧计划这一周还没过完 → 继续按旧计划出今天的题（不断供） */
+      const pv = cfg.prevPlan;
+      if (pv && pv.planStart && pv.planSeed !== undefined) {
+        const ps = new Date(pv.planStart + 'T00:00:00');
+        const pe = new Date(ps); pe.setDate(pe.getDate() + 4);
+        if (today >= ps && today <= pe) {
+          const idx2 = Math.max(0, Math.round((today - ps) / 864e5));
+          const set2 = dcDaySet(pv, idx2, today);
+          return {
+            state: 'active', grade: pv.grade, perDay: pv.perDay || 5, timerMin: pv.timerMin || 5,
+            diffL: dcDiffLabel(pv.diff), trapN: dcTrapCount(pv.diff, pv.perDay),
+            dateKey: dcDateKey(today), wd: '周' + '日一二三四五六'[today.getDay()],
+            week: set2.week, unit: set2.unit, qs: set2.qs
+          };
+        }
+      }
+      return { state: 'pending', grade: eff.grade, planStart: eff.planStart, perDay: eff.perDay || 5, kindsN: (eff.kinds || []).length, kindsText: dcKindsSummary(eff.kinds), weekNo: dcWeekNoOf(eff.startDate), weekSaved: eff.weekKey === dcWeekKeyOf(eff.startDate), diffL: dcDiffLabel(eff.diff), trapN: dcTrapCount(eff.diff, eff.perDay) };
+    }
+    const idx = Math.max(0, Math.round((today - startD) / 864e5));   // 第 N 天 = 开始日 + N（周末也照排，按顺序发布）
+    const set = dcDaySet(eff, idx, today);
     return {
-      state: 'active', grade: cfg.grade, perDay: cfg.perDay || 5, timerMin: cfg.timerMin || 5, diffL: dcDiffLabel(cfg.diff), trapN: dcTrapCount(cfg.diff, cfg.perDay),
+      state: 'active', grade: eff.grade, perDay: eff.perDay || 5, timerMin: eff.timerMin || 5, diffL: dcDiffLabel(eff.diff), trapN: dcTrapCount(eff.diff, eff.perDay),
       dateKey: dcDateKey(today), wd: '周' + '日一二三四五六'[today.getDay()],
       week: set.week, unit: set.unit, qs: set.qs
     };
@@ -1797,7 +1832,8 @@
   function dcalcPlanBody(plan, mode, notes, openDays) {
     const n = plan.days[0] ? plan.days[0].qs.length : 0;
     const revN = dcalcReviewedN(plan);
-    const head = '<p class="muted" style="margin-bottom:8px">' + plan.mondayMd + '（周一）开始按顺序发布，每天 ' + n + ' 题；点开每天可浏览题目' + (mode === 'preview' ? '，<b>右侧为参考答案（仅预览时显示，发布后默认隐藏）</b>，每题可点 ✎ 编辑（式子、答案、题型、难度都能改）。编辑、点「这天审完了」都会自动存进度，中途关掉下次也能接着审' + (revN ? '（已审 ' + revN + '/' + plan.days.length + ' 天）' : '') : '') + '。' + (notes || '') + '</p>';
+    const mWd = '周' + '日一二三四五六'[new Date(plan.monday + 'T00:00:00').getDay()];
+    const head = '<p class="muted" style="margin-bottom:8px">' + plan.mondayMd + '（' + mWd + '）开始按顺序发布，每天 ' + n + ' 题；点开每天可浏览题目' + (mode === 'preview' ? '，<b>右侧为参考答案（仅预览时显示，发布后默认隐藏）</b>，每题可点 ✎ 编辑（式子、答案、题型、难度都能改）。编辑、点「这天审完了」都会自动存进度，中途关掉下次也能接着审' + (revN ? '（已审 ' + revN + '/' + plan.days.length + ' 天）' : '') : '') + '。' + (notes || '') + '</p>';
     const od = openDays || [];
     const days = plan.days.map(function (day, dayIdx) {
       const rows = day.qs.map(function (g, i) {
@@ -1827,7 +1863,8 @@
     if (mode === 'preview') {
       ops = '<div class="row mt12" style="gap:8px">' +
         '<button class="btn ghost grow" data-act="dcalc:preview" data-fresh="1">↻ 换一批</button>' +
-        '<button class="btn primary grow" data-act="dcalc:confirmPlan">✓ 确认，下周一按此开始</button></div>' +
+        '<button class="btn primary grow" data-act="dcalc:confirmPlan">✓ 确认，按此开始</button></div>' +
+        '<button class="btn soft block mt8" data-act="dcalc:setStart" data-src="preview">📅 调整开始发布日期（当前：' + esc(plan.mondayMd) + '）</button>' +
         '<button class="btn soft block mt8" data-act="dcalc:savePlan">💾 保存审阅进度（下次点「生成一周预览」接着审）</button>' +
         '<button class="btn soft block mt8" data-act="dcalc:export">🖨 导出 / 打印这一周</button>';
     } else {
@@ -1858,9 +1895,10 @@
       return '<section class="card" style="border-left:3px solid var(--ok,#12b76a)">' +
         '<div class="card-h"><h3>每日计算 · 已确认 ✓</h3>' +
           '<button class="small" style="color:var(--brand);font-weight:600" data-act="dcalc:setup">设置 ✎</button></div>' +
-        '<p class="muted" style="margin-bottom:4px">' + (d.getMonth() + 1) + '月' + d.getDate() + '日（周一）开始按顺序发布，每天 ' + dc.perDay + ' 题（' + esc(dc.grade) + ' · 难度：' + (dc.diffL || '中等') + '（每天 ' + (dc.trapN || 0) + ' 道易错）。</p>' +
+        '<p class="muted" style="margin-bottom:4px">' + (d.getMonth() + 1) + '月' + d.getDate() + '日（周' + '日一二三四五六'[d.getDay()] + '）开始按顺序发布，每天 ' + dc.perDay + ' 题（' + esc(dc.grade) + ' · 难度：' + (dc.diffL || '中等') + '（每天 ' + (dc.trapN || 0) + ' 道易错）。</p>' +
         '<p class="muted" style="margin-bottom:8px">本周（第 ' + dc.weekNo + ' 周）题型：' + esc(dc.kindsText || '') + (dc.weekSaved ? '' : '　<span style="color:var(--danger)">本周还没保存，点「设置 ✎」保存</span>') + '</p>' +
         '<button class="btn soft block" data-act="dcalc:planView">先看一周计划</button>' +
+        '<button class="btn soft block mt8" data-act="dcalc:setStart" data-src="cfg">📅 调整开始发布日期（当前：' + (d.getMonth() + 1) + '月' + d.getDate() + '日）</button>' +
         '<button class="btn soft block mt8" data-act="dcalc:student">🖥 学生投屏页（教室浏览器打开，只显示题目和倒计时）</button>' +
       '</section>';
     }
@@ -2759,7 +2797,7 @@
       body = '<div class="empty"><b>老师还没发布今日计算</b>请在老师设备上完成「每日计算」设置，保存后这里会自动出现今天的题目。</div>';
     } else if (dc.state === 'pending') {
       const d = new Date(dc.planStart + 'T00:00:00');
-      body = '<div class="empty"><b>今日计算还没开始</b>' + (d.getMonth() + 1) + '月' + d.getDate() + '日（周一）开始发布，每天 ' + dc.perDay + ' 题。</div>';
+      body = '<div class="empty"><b>今日计算还没开始</b>' + (d.getMonth() + 1) + '月' + d.getDate() + '日（周' + '日一二三四五六'[d.getDay()] + '）开始发布，每天 ' + dc.perDay + ' 题。</div>';
     } else if (dc.state === 'weekDone') {
       body = '<div class="empty"><b>本周计划已完成</b>等老师确认下一周后继续。</div>';
     } else {
@@ -9770,6 +9808,14 @@
       const draft = S.dcalcDraft, plan = S.dcalcPlan;
       if (!draft || !plan) return;
       const old = readDcalcCfg() || {};
+      /* v1.49.0：本周还没结束就确认了下一周 → 快照旧计划（prevPlan），本周剩余几天照旧出今天的题 */
+      let prevPlan;
+      if (old.planStart) {
+        const oS = new Date(old.planStart + 'T00:00:00');
+        const oE = new Date(oS); oE.setDate(oE.getDate() + 4);
+        const t0 = new Date(); t0.setHours(0, 0, 0, 0);
+        if (t0 >= oS && t0 <= oE) prevPlan = old;
+      }
       const wk = dcWeekKeyOf(draft.startDate);
       const weekKinds = Object.assign({}, old.weekKinds || {});
       weekKinds[wk] = (draft.kinds || []).slice();
@@ -9782,6 +9828,7 @@
         notes: draft.notes || [],
         confirmed: true, planStart: plan.monday, planSeed: draft.planSeed,
         planEdits: plan.edits || {},
+        prevPlan: prevPlan,   // v1.49.0：本周没过完时留给 dcalcBuild 接着用（过完则为 undefined，自然清掉）
         weekKey: wk, weekKinds: weekKinds
       }));
       clearDcalcPlanDraft();   // v1.47.0：已确认的预览不再是「未审完」，清掉进度草稿
@@ -9790,7 +9837,8 @@
       S.dcalc.showAns = false;
       if (S.dcalc.tick) { clearInterval(S.dcalc.tick); S.dcalc.tick = null; }
       UI.close();
-      UI.toast('已确认！' + plan.mondayMd + '（周一）开始按顺序发布');
+      const pmD = new Date(plan.monday + 'T00:00:00');
+      UI.toast('已确认！' + plan.mondayMd + '（周' + '日一二三四五六'[pmD.getDay()] + '）开始按顺序发布');
       await navigate('home');
     },
     /* 导出 / 打印一周每日计算：预览中的计划优先，否则按已确认配置重排本周 */
@@ -9883,6 +9931,60 @@
       plan._openDays = dcOpenDays();
       saveDcalcPlanDraft();
       UI.toast('已保存审阅进度（已审 ' + dcalcReviewedN(plan) + '/' + plan.days.length + ' 天），下次点「生成一周预览」会问你是否接着审', 3600);
+    },
+    /* v1.49.0：调整开始发布日期 —— 预览里改（重排五天）/ 已确认未开始时改（直接改配置） */
+    'dcalc:setStart': function (d) {
+      const src = d.src || 'preview';
+      let cur = '';
+      if (src === 'cfg') {
+        const cfg = readDcalcCfg() || {};
+        cur = cfg.planStart || '';
+        if (!cur) { UI.toast('还没有已确认的发布计划'); return; }
+      } else {
+        if (!S.dcalcPlan) { UI.toast('预览已关闭，请重新生成预览'); return; }
+        cur = S.dcalcPlan.monday || '';
+      }
+      UI.sheet({
+        title: '调整开始发布日期',
+        body: '<p class="muted" style="font-size:12.5px;margin-bottom:8px">从这一天起按顺序每天发布一天的题（第 1 天＝这一天，共排 5 天）。改的是「开始按顺序发布的日期」，题量/题型/难度不变。</p>' +
+          '<div class="field"><label>开始日期</label><input class="input" type="date" id="dcNewStart" value="' + esc(cur) + '"></div>' +
+          '<button class="btn primary block mt8" data-act="dcalc:setStartGo" data-src="' + src + '">确定</button>'
+      });
+    },
+    'dcalc:setStartGo': async function (d) {
+      const v = (document.getElementById('dcNewStart') && document.getElementById('dcNewStart').value || '').trim();
+      if (!v) { UI.toast('请先选一个日期'); return; }
+      const d0 = new Date(v + 'T00:00:00');
+      if (isNaN(d0.getTime())) { UI.toast('日期无效，请重选'); return; }
+      const md = (d0.getMonth() + 1) + '月' + d0.getDate() + '日';
+      if ((d.src || 'preview') === 'cfg') {
+        const cfg = readDcalcCfg();
+        if (!cfg || !cfg.planStart) { UI.toast('还没有已确认的发布计划'); return; }
+        cfg.planStart = v;
+        saveDcalcCfg(cfg);   // 云同步，教室浏览器跟着变
+        UI.close();
+        UI.toast('已调整：' + md + '（周' + '日一二三四五六'[d0.getDay()] + '）开始按顺序发布', 3200);
+        await navigate('home');
+        return;
+      }
+      const plan = S.dcalcPlan;
+      if (!plan) { UI.toast('预览已关闭，请重新生成预览'); return; }
+      const f = S.dcalcDraft || readDcalcCfg() || {};
+      const days = [];
+      for (let i = 0; i < 5; i++) {
+        const dd = new Date(d0); dd.setDate(dd.getDate() + i);
+        const set = dcDaySet(f, i, dd);
+        days.push({ dateKey: dcDateKey(dd), wd: '周' + '日一二三四五六'[dd.getDay()],
+          md: (dd.getMonth() + 1) + '月' + dd.getDate() + '日', qs: set.qs, week: set.week, unit: set.unit });
+      }
+      plan.monday = v;
+      plan.mondayMd = md;
+      plan.days = days;
+      plan.reviewed = {};      // 日期变了，已审标记重新来
+      plan._openDays = [0];
+      UI.sheet({ title: '一周预览 · ' + md + ' 起', body: dcalcPlanBody(plan, 'preview', '', plan._openDays) });
+      saveDcalcPlanDraft();
+      UI.toast('开始日期已改为 ' + md + '，确认后从这天开始发布', 3200);
     },
     /* 式子 + 答案 + 题型 + 难度一起保存；答案与式子算出的不一致时先让老师选以哪个为准 */
     'dcalc:editSave': async function (d) {
@@ -12753,6 +12855,7 @@
     draftMetaOf: draftMetaOf, sessionMeta: sessionMeta, stampDraftMeta: stampDraftMeta, syncCurBatchMeta: syncCurBatchMeta, saveDraftOne: saveDraftOne, beginNewBatch: beginNewBatch,   // v1.45.0 分批练习信息
     seedDemo: seedDemo, Store: Store, resolveUnitPoint: resolveUnitPoint, unitSuffixOf: unitSuffixOf,
     dcDaySet: dcDaySet, dcWeightedPool: dcWeightedPool, dcNextMonday: dcNextMonday,
+    dcalcBuild: dcalcBuild,   // v1.49.0 自动续期/调整开始日期
     dcWorkdayIndex: dcWorkdayIndex, dcDateKey: dcDateKey,
     dcCalcAnswer: dcCalcAnswer, dcParseCalcText: dcParseCalcText, calcKindOf: calcKindOf,
     dcOcrSheet: dcOcrSheet, dcalcPlanBody: dcalcPlanBody,
