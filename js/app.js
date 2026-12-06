@@ -8162,8 +8162,9 @@
     });
   }
 
-  /** 新建考点时选择归入单元（可多选）。返回单元数组（可为空数组=不归入）或 null 取消 */
-  function pickUnitsForPointMulti(name, subject, grade, presetUnits) {
+  /** 新建考点时选择归入单元（可多选）。返回单元数组（可为空数组=不归入）或 null 取消
+   *  v1.51.0：back = 取消时返回上一个弹窗的回调（考点多选层/考点管理页），不再让取消看着像失效 */
+  function pickUnitsForPointMulti(name, subject, grade, presetUnits, back) {
     return new Promise(function (resolve) {
       const cat = Catalog.get(subject, grade, S.defaults.term, S.defaults.version);
       const picked = {};
@@ -8211,7 +8212,10 @@
                 const r = UI._resolve; UI._resolve = null;
                 if (r) r({ units: Object.keys(picked), lesson: (li && li.value.trim()) || '' });
               } else if (act === 'pu2:cancel') {
-                const r = UI._resolve; UI._resolve = null; if (r) r(null);
+                /* v1.51.0：取消＝只退出这一步，把上一个弹窗原样请回来（已勾选的考点还在），不是结束整个考点选择 */
+                const r = UI._resolve; UI._resolve = null;
+                if (r) r(null);
+                if (back) { try { const p = back(); if (p && p.catch) p.catch(function () {}); } catch (e) {} }
               }
             });
           }
@@ -10422,7 +10426,9 @@
       if (S._ppm.sel['n:' + name] || S._ppm.sel[name]) { UI.toast('这个考点已在所选里'); return; }
       // 练习已选章节时默认预选该单元（可再勾选多个，也可保持这一个）；可顺带填课时
       const preset = (S.session && S.session.unit) ? [S.session.unit] : [];
-      const r2 = await pickUnitsForPointMulti(name, S._ppm.subject, S._ppm.grade, preset);
+      const r2 = await pickUnitsForPointMulti(name, S._ppm.subject, S._ppm.grade, preset, function () {
+        if (S._ppm) S._ppm.render(true);   // v1.51.0：取消选单元 → 回到考点多选弹窗，保留已勾选考点和搜索词
+      });
       if (r2 === null) return;   // 取消选单元 → 回到考点弹层
       const units = r2.units || [];
       const lesson = r2.lesson || '';
@@ -11081,7 +11087,9 @@
       /* v1.34.0：名字里自带「·第三单元」就按名字预选那个单元（原来一律用旧单元，改完还是旧单元） */
       const sufUnit = pointSuffixUnitOf(newName, p.subject, p.grade);
       const preset = sufUnit ? [sufUnit] : (p.units || []);
-      const ru = await pickUnitsForPointMulti(newName, p.subject, p.grade, preset);
+      const ru = await pickUnitsForPointMulti(newName, p.subject, p.grade, preset, function () {
+        return pointMgrSheet('', (S._pm && S._pm.scope) || '');   // v1.51.0：取消 → 回到考点管理弹窗
+      });
       if (!ru) return;
       const oldUnits = (p.units || []).slice();
       p.units = (ru.units || []).filter(Boolean).slice();
@@ -12904,6 +12912,7 @@
     draftLessonsOf: draftLessonsOf, draftHasLesson: draftHasLesson, draftLessonUnits: draftLessonUnits,
     applyReviewLessons: applyReviewLessons, reviewLessonSheet: reviewLessonSheet,
     knownLessonsOf: knownLessonsOf, pickPoints: pickPoints,
+    pickUnitsForPointMulti: pickUnitsForPointMulti,   // v1.51.0 取消返回上一步
     lessonUnitOf: lessonUnitOf, lessonUnitOfDraft: lessonUnitOfDraft, lessonChoices: lessonChoices,
     isReviewUnit: isReviewUnit, draftReviewUnits: draftReviewUnits, reviewPickSheet: reviewPickSheet, applyReviewUnits: applyReviewUnits, ptypeApplyOrder: ptypeApplyOrder, PracticeTypes: PracticeTypes,
     PracticeTypes: PracticeTypes,
