@@ -8877,18 +8877,30 @@
   /* =========================================================
    * 动作表
    * ======================================================= */
-  /** 按 cf 分段结果替换第 i 道草稿（draft:split 与编辑保存里的 cf 拆分共用） */
+  /** 按 cf 分段结果替换第 i 道草稿（draft:split 与编辑保存里的 cf 拆分共用）
+   *  v1.50.0：第一段＝原题本身，老师已编辑/确认的考点原样保留；只有新拆出来的题重新待确认考点 */
   function splitDraftAt(i, parts) {
     const draft = S.drafts[i];
     if (!draft) return;
     const merged = parts.map(function (p, k) {
-      return Object.assign({}, draft, {
+      const base = Object.assign({}, draft, {
         key: Util.uid('d'), no: p.no, text: p.text, subs: p.subs, options: p.options,
         answer: p.answer, solution: p.solution, type: p.type, difficulty: p.difficulty,
         // 配图只留给第一段且各自独立副本：防止拆分后几段共用同一数组，改一段的图影响其他段
-        images: k === 0 ? (draft.images || []).slice() : [],
-        aiPending: true
+        images: k === 0 ? (draft.images || []).slice() : []
       });
+      if (k === 0) return base;   // 原题：point / points / needsConfirm / pointUser / aiPending 全部照旧
+      /* 新拆出来的题：不继承原题考点，重新走 AI 归类 → 待确认考点 */
+      base.point = '';
+      base.pointId = '';
+      base.pointUnit = '';
+      base.points = [];
+      base.confidence = 0;
+      base.needsConfirm = true;
+      base.pointUser = false;
+      base.aiPending = true;
+      if (draft.reviewAuto) { base.reviewUnits = []; base.reviewAuto = false; }
+      return base;
     });
     S.drafts.splice.apply(S.drafts, [i, 1].concat(merged));
   }
@@ -12853,6 +12865,7 @@
     ensureSession: ensureSession, buildDrafts: buildDrafts, classifyDrafts: classifyDrafts,
     readDraftStore: readDraftStore, readDraftBaks: readDraftBaks, draftsFromStoreData: draftsFromStoreData, storeDraft: storeDraft,   // v1.44.0 草稿追加/找回
     draftMetaOf: draftMetaOf, sessionMeta: sessionMeta, stampDraftMeta: stampDraftMeta, syncCurBatchMeta: syncCurBatchMeta, saveDraftOne: saveDraftOne, beginNewBatch: beginNewBatch,   // v1.45.0 分批练习信息
+    splitDraftAt: splitDraftAt,   // v1.50.0 拆分保留原题考点
     seedDemo: seedDemo, Store: Store, resolveUnitPoint: resolveUnitPoint, unitSuffixOf: unitSuffixOf,
     dcDaySet: dcDaySet, dcWeightedPool: dcWeightedPool, dcNextMonday: dcNextMonday,
     dcalcBuild: dcalcBuild,   // v1.49.0 自动续期/调整开始日期
