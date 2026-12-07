@@ -4656,7 +4656,7 @@
         el.innerHTML = '<span class="sb-ico">☁</span><div><b>正在从云端同步题目和每日计算…</b>' +
           '<span>新教室首次打开要几秒，请稍候</span></div>';
       } else if (state === 'ok') {
-        el.innerHTML = '<span class="sb-ico">✓</span><div><b>题目和每日计算已从云端同步' + esc(msg || '') + '</b></div>';
+        el.innerHTML = '<span class="sb-ico">✓</span><div><b>题目和每日计算已从云端同步' + esc(msg || '') + '</b><span>可以开始使用了</span></div>';
         setTimeout(function () { if (el && el.parentNode) el.parentNode.removeChild(el); }, 3200);
       } else if (state === 'err') {
         el.innerHTML = '<span class="sb-ico">!</span><div><b>云端同步失败，题目可能还没下载</b>' +
@@ -13013,7 +13013,7 @@
     if (syncReady()) {
       bootSyncBanner('loading');
       const finishBootSync = async function (n) {
-        if (n) bootSyncBanner('ok', '（' + n + ' 处改动）');
+        if (n) bootSyncBanner('ok');   // v1.52.0：不显示「888 处改动」这种技术数字（首次合并会把每张快照都算上）
         else bootSyncBanner('clear');
         if (!S.studentMode) {
           try { await syncPushNow(true); } catch (e) {}   // 本机有题但云端还没有 → 补传
