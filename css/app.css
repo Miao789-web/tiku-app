@@ -1114,6 +1114,32 @@ body.dimg-reording * { cursor: grabbing !important; }
 .dc-rst-colon { font-size: 44px; font-weight: 700; color: var(--ink, #222); margin: 0 2px; }
 .dc-rst-lbl { font-size: 15px; color: var(--ink-3); align-self: flex-end; padding-bottom: 26px; }
 
+/* v1.52.0：新设备首屏云同步状态条（拉取中 / 成功 / 失败） */
+.sync-boot {
+  display: flex; align-items: center; gap: 10px;
+  padding: 10px 14px; background: var(--brand-soft, #eef1ff);
+  border-bottom: 1px solid var(--line); color: var(--ink, #111827);
+  font-size: 13px; line-height: 1.55;
+}
+.sync-boot .sb-ico {
+  flex: 0 0 auto; width: 24px; height: 24px; border-radius: 50%;
+  background: var(--brand, #4661ee); color: #fff;
+  display: flex; align-items: center; justify-content: center; font-size: 14px;
+}
+.sync-boot b { display: block; font-weight: 600; }
+.sync-boot div > span:not(.sb-acts) { display: block; color: var(--ink-2, #475467); font-size: 12px; }
+.sync-boot .sb-acts { display: flex; gap: 8px; margin-top: 6px; }
+.sync-boot .sb-btn {
+  border: 1px solid var(--brand, #4661ee); background: var(--brand, #4661ee); color: #fff;
+  border-radius: 8px; padding: 5px 12px; font-size: 12px; cursor: pointer;
+}
+.sync-boot .sb-btn.ghost { background: transparent; color: var(--brand, #4661ee); }
+.sync-boot.ok { background: var(--ok-soft, #e7f8ef); }
+.sync-boot.ok .sb-ico { background: var(--ok, #12b76a); }
+.sync-boot.err { background: var(--danger-soft, #feeceb); }
+.sync-boot.err .sb-ico { background: var(--danger, #f04438); }
+.sync-boot.err b { color: var(--danger, #f04438); }
+
 /* v1.45.0：确认页按「本次导入 / 之前的草稿」分组 */
 .dgroup { display: flex; flex-wrap: wrap; align-items: baseline; gap: 6px; margin: 16px 2px 8px; }
 .dgroup::before { content: ""; width: 100%; border-top: 1px dashed var(--line); margin-bottom: 2px; }

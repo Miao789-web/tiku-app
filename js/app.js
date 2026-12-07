@@ -4638,6 +4638,37 @@
     return applied;
   }
 
+  /* v1.52.0：新设备首屏同步状态条。
+     以前换新教室打开链接，页面先空 5~7 秒（云桥要现加载），老师以为「没同步上」；
+     现在拉取期间明确挂条，成功/失败都有交代，失败直接给「立即重试 / 同步自检」按钮。 */
+  function bootSyncBanner(state, msg) {
+    try {
+      let el = document.getElementById('syncBoot');
+      if (!el) {
+        el = document.createElement('div');
+        el.id = 'syncBoot';
+        el.className = 'sync-boot';
+        const anchor = document.getElementById('topbar');
+        (anchor && anchor.parentNode ? anchor.parentNode : document.body).insertBefore(el, anchor || document.body.firstChild);
+      }
+      el.className = 'sync-boot' + (state === 'ok' ? ' ok' : state === 'err' ? ' err' : '');
+      if (state === 'loading') {
+        el.innerHTML = '<span class="sb-ico">☁</span><div><b>正在从云端同步题目和每日计算…</b>' +
+          '<span>新教室首次打开要几秒，请稍候</span></div>';
+      } else if (state === 'ok') {
+        el.innerHTML = '<span class="sb-ico">✓</span><div><b>题目和每日计算已从云端同步' + esc(msg || '') + '</b></div>';
+        setTimeout(function () { if (el && el.parentNode) el.parentNode.removeChild(el); }, 3200);
+      } else if (state === 'err') {
+        el.innerHTML = '<span class="sb-ico">!</span><div><b>云端同步失败，题目可能还没下载</b>' +
+          '<span>' + esc(msg || '请检查网络，或换 Chrome / Safari 打开') + '</span>' +
+          '<span class="sb-acts"><button class="sb-btn" data-act="sync:now">立即重试</button>' +
+          '<button class="sb-btn ghost" data-act="sync:diag">同步自检</button></span></div>';
+      } else if (state === 'clear') {
+        if (el && el.parentNode) el.parentNode.removeChild(el);
+      }
+    } catch (e) {}
+  }
+
   function syncStatusHtml() {
     const cs = window.CloudSync;
     if (!cs) return '<p class="muted">同步组件没加载</p>';
@@ -12916,7 +12947,7 @@
     lessonUnitOf: lessonUnitOf, lessonUnitOfDraft: lessonUnitOfDraft, lessonChoices: lessonChoices,
     isReviewUnit: isReviewUnit, draftReviewUnits: draftReviewUnits, reviewPickSheet: reviewPickSheet, applyReviewUnits: applyReviewUnits, ptypeApplyOrder: ptypeApplyOrder, PracticeTypes: PracticeTypes,
     PracticeTypes: PracticeTypes,
-    syncPushNow: syncPushNow, syncPullNow: syncPullNow, syncReady: syncReady,
+    syncPushNow: syncPushNow, syncPullNow: syncPullNow, syncReady: syncReady, bootSyncBanner: bootSyncBanner,
     sanitizeOrphanPointRefs: sanitizeOrphanPointRefs, autoAssignUnitsBySuffix: autoAssignUnitsBySuffix,
     syncCatalogLessons: syncCatalogLessons, isPhoneUi: isPhoneUi,
     buildSyncPayload: buildSyncPayload, applySyncDoc: applySyncDoc, openQTextLight: openQTextLight,
@@ -12969,19 +13000,41 @@
     }
     // 支持 #bank / #review 等 hash 直达；?dcalc=1 = 学生投屏页（只显示当日题目 + 倒计时）
     try { S.studentMode = new URLSearchParams(location.search).get('dcalc') === '1'; } catch (e) {}
-    if (S.studentMode && syncReady()) { try { await syncPullNow(true); } catch (e) {} }   // 教室浏览器先拉最新的每日计算配置
     const initial = (location.hash || '').replace(/^#\/?/, '');
     await navigate(PAGES[initial] ? initial : 'home', {}, true);
 
     // 任何写库动作（入库/编辑/删除/导入）都在 2.5 秒后自动上传文字快照
     try { Store.onChange(function () { scheduleSyncPush(); }); } catch (e) {}
     try { Catalog.onChange(function () { scheduleSyncPush(); }); } catch (e) {}
-    // 云端文字同步：打开时先拉再推一次（老数据、离线时录的题也能补传上去），之后每 60 秒 / 切回页面各看一次
+    /* v1.52.0：云端文字同步改为「一打开就拉 + 首屏状态条」，不再干等 2.5 秒。
+       云桥现加载要 4~7 秒，以前这段时间页面是空的、又没提示，新教室老师以为没同步上。
+       拉取成功后才补传本机数据；拉取失败 4 秒自动重试一次，仍失败留错误条给老师点重试/自检。
+       学生投屏页只读不传，绝不把教室浏览器的空本机数据推上云端。 */
     if (syncReady()) {
-      setTimeout(async function () {
-        await syncPullNow(true);
-        await syncPushNow(true);      // 本机有题但云端还没有 / 上次没传成功 → 这里补上
-      }, 2500);
+      bootSyncBanner('loading');
+      const finishBootSync = async function (n) {
+        if (n) bootSyncBanner('ok', '（' + n + ' 处改动）');
+        else bootSyncBanner('clear');
+        if (!S.studentMode) {
+          try { await syncPushNow(true); } catch (e) {}   // 本机有题但云端还没有 → 补传
+        }
+      };
+      (async function () {
+        let n = 0, ok = false;
+        try {
+          n = await syncPullNow(true);
+          ok = !!(window.CloudSync.status && window.CloudSync.status.lastPull);
+        } catch (e) {}
+        if (!ok) {
+          setTimeout(async function () {
+            try { n = await syncPullNow(true); } catch (e) {}
+            if (window.CloudSync.status && window.CloudSync.status.lastPull) finishBootSync(n);
+            else bootSyncBanner('err', S.syncErr || '网络连不上云端，请点「立即重试」');
+          }, 4000);
+          return;
+        }
+        finishBootSync(n);
+      })();
       setInterval(function () { if (!document.hidden) syncPullNow(true); }, 60000);
       document.addEventListener('visibilitychange', function () {
         if (!document.hidden && syncReady()) { syncPullNow(true); syncPushNow(true); }
