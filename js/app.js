@@ -273,6 +273,8 @@
           reviewed: plan.reviewed || {}, _openDays: plan._openDays || []
         }
       }));
+      /* v1.54.0：草稿进云同步——预览里改过的题，教室电脑/备用手机也能自动采用 */
+      try { Catalog.bumpStamp('dcalcPlan'); scheduleSyncPush(); } catch (e) {}
     } catch (e) { /* 存不下就算了，内存里还在 */ }
   }
   function readDcalcPlanDraft() {
@@ -280,6 +282,8 @@
   }
   function clearDcalcPlanDraft() {
     try { localStorage.removeItem(DCALC_PLAN_KEY); } catch (e) {}
+    /* v1.54.0：确认计划/重排后草稿作废，也要让云端和另一台设备同步清掉（否则旧草稿会被拉回来盖掉新计划） */
+    try { Catalog.bumpStamp('dcalcPlan'); scheduleSyncPush(); } catch (e) {}
   }
   function dcalcReviewedN(plan) {
     const r = (plan && plan.reviewed) || {};
@@ -1398,6 +1402,28 @@
     today.setHours(0, 0, 0, 0);
     if (!cfg || !cfg.grade || cfg.semKey !== semKeyOf(today) || !cfg.confirmed || !cfg.planStart) {
       return { state: 'setup', semNew: !!(cfg && cfg.grade && cfg.confirmed && cfg.semKey && cfg.semKey !== semKeyOf(today)) };
+    }
+    /* v1.54.0：「预览改了就生效」——一周预览草稿里手动改过的答案/式子，在草稿覆盖的那一周自动采用，
+       不用再点「确认」。草稿里 plan.days[di].qs 在编辑时已原地改好 q/a/mk/diff，直接用即可。
+       草稿也跟着云同步走，教室电脑/备用手机打开看到的是同一份改过的题。 */
+    const pd = readDcalcPlanDraft();
+    if (pd && pd.plan && pd.plan.monday && pd.plan.days && pd.plan.days.length && Object.keys(pd.plan.edits || {}).length) {
+      const pm = new Date(pd.plan.monday + 'T00:00:00');
+      const pe = new Date(pm); pe.setDate(pe.getDate() + 4);
+      if (today >= pm && today <= pe) {
+        const di = Math.max(0, Math.round((today - pm) / 864e5));
+        const day = pd.plan.days[di];
+        if (day && day.qs && day.qs.length) {
+          const dd = pd.draft || {};
+          const df = dd.diff != null ? dd.diff : cfg.diff;
+          return {
+            state: 'active', grade: dd.grade || cfg.grade, perDay: day.qs.length, timerMin: dd.timerMin || cfg.timerMin || 5,
+            diffL: dcDiffLabel(df), trapN: dcTrapCount(df, day.qs.length),
+            dateKey: dcDateKey(today), wd: '周' + '日一二三四五六'[today.getDay()],
+            week: day.week, unit: day.unit, qs: day.qs
+          };
+        }
+      }
     }
     let eff = cfg;
     let startD = new Date(cfg.planStart + 'T00:00:00');
@@ -4287,12 +4313,14 @@
         lessons: Catalog.lessonsMap(),
         ptypes: PracticeTypes.list(),
         dcalc: readDcalcCfg(),
+        dcalcPlan: readDcalcPlanDraft(),   // v1.54.0：一周预览草稿（含手动改过的答案/式子）也进云端
         jp: jpLoad(),
         stamps: {
           catalog: stamps.catalog || 0,
           lessons: stamps.lessons || 0,
           ptypes: stamps.ptypes || 0,
           dcalc: stamps.dcalc || 0,
+          dcalcPlan: stamps.dcalcPlan || 0,
           jp: stamps.jp || 0
         }
       } };
@@ -4528,6 +4556,17 @@
         S.cache.dcalc = null;                    // 首页重建时按新配置生成
         n++;
       }
+      /* v1.54.0：一周预览草稿跟着时间戳走（含手动改过的答案/式子）——另一台设备打开就按改过的题出。
+         草稿为 null 时（本机已确认计划/作废）也照时间戳清掉，免得旧草稿被拉回来盖掉新计划。 */
+      if ((rs.dcalcPlan || 0) > (loc.dcalcPlan || 0) && Object.prototype.hasOwnProperty.call(st, 'dcalcPlan')) {
+        try {
+          if (st.dcalcPlan && typeof st.dcalcPlan === 'object') localStorage.setItem(DCALC_PLAN_KEY, JSON.stringify(st.dcalcPlan));
+          else localStorage.removeItem(DCALC_PLAN_KEY);
+        } catch (e) {}
+        Catalog.bumpStamp('dcalcPlan', rs.dcalcPlan || 0);
+        S.cache.dcalc = null;
+        n++;
+      }
       /* v1.30.0：讲评单跟着时间戳走（手机上加题 → 电脑上生成讲评包） */
       if ((rs.jp || 0) > (loc.jp || 0) && Array.isArray(st.jp)) {
         try { localStorage.setItem(JP_KEY, JSON.stringify(st.jp.slice(0, 100))); } catch (e) {}
@@ -4675,21 +4714,11 @@
      而且正好浮在题卡编辑区上方——改下一题题干点「完成」时经常误触成撤销上一题入库。
      现在改成顶栏下方的持久细条：不遮挡编辑区、不自动消失，点一次撤销一次，✕ 可关闭。 */
   function updateUndoSaveBar() {
+    /* v1.54.0：撤销按钮从顶部持久条移到每张题卡按钮栏最右边（data-act="undo:saveOne" 在 qops 里渲染），
+       原来那条已不再显示，避免两处重复、也不用再点顶部。这里只负责把旧条清掉。 */
     try {
-      let el = document.getElementById('undoSaveBar');
-      if (!el) {
-        el = document.createElement('div');
-        el.id = 'undoSaveBar';
-        el.className = 'undo-save-bar';
-        const tb = document.getElementById('topbar');
-        (tb && tb.parentNode ? tb.parentNode : document.body).insertBefore(el, tb ? tb.nextSibling : document.body.firstChild);
-      }
-      if (!S.lastSave) { el.style.display = 'none'; return; }
-      const txt = String((S.lastSave.draft && S.lastSave.draft.text) || '').replace(/\s+/g, ' ').slice(0, 22);
-      el.innerHTML = '<span class="usb-txt">✓ 已入库：' + esc(txt) + (txt.length >= 22 ? '…' : '') + '</span>' +
-        '<button class="usb-btn" data-act="undo:saveOne">↶ 撤销入库</button>' +
-        '<button class="usb-x" data-act="undo:saveHide" aria-label="关闭撤销提示">✕</button>';
-      el.style.display = '';
+      const old = document.getElementById('undoSaveBar');
+      if (old && old.parentNode) old.parentNode.removeChild(old);
     } catch (e) {}
   }
 
@@ -5358,6 +5387,8 @@
             '<button data-act="draft:split" data-i="' + i + '">拆分</button>' +
             (i > 0 ? '<button data-act="draft:merge" data-i="' + i + '">合并到上一题</button>' : '') +
             '<button class="del" data-act="draft:del" data-i="' + i + '">删除</button>' +
+            /* v1.54.0：撤销上一题入库放到题卡按钮栏最右边——有可撤销的入库才显示，和题在同一屏 */
+            (S.lastSave ? '<button class="undo" data-act="undo:saveOne" title="撤销刚入库的上一题">↶ 撤销上一题入库</button>' : '') +
           '</div>' +
         '</article>';
       }).join('');
@@ -9409,12 +9440,12 @@
         clearSession();
         clearDraftStore();
         S.cache.homeDraft = null;
-        UI.toast('已入库，这批题全部完成', 2600);   // v1.53.0：撤销走顶部持久条，不用中央 toast 按钮（误触源头）
+        UI.toast('已入库，这批题全部完成', 2600);   // v1.54.0：撤销按钮在题卡按钮栏最右边（同屏可点）
         await navigate('bank');
         return;
       }
       storeDraft();
-      UI.toast('已入库 1 道，剩 ' + S.drafts.length + ' 道（撤销点顶部「↶ 撤销入库」）', 3000);
+      UI.toast('已入库 1 道，剩 ' + S.drafts.length + ' 道（撤销点题卡右边「↶ 撤销上一题入库」）', 3000);
       await render();
     },
     /* v1.53.0：关掉撤销条（不再给撤销机会，但不撤销已入库的题） */
@@ -12938,6 +12969,8 @@
     seedDemo: seedDemo, Store: Store, resolveUnitPoint: resolveUnitPoint, unitSuffixOf: unitSuffixOf,
     dcDaySet: dcDaySet, dcWeightedPool: dcWeightedPool, dcNextMonday: dcNextMonday,
     dcalcBuild: dcalcBuild,   // v1.49.0 自动续期/调整开始日期
+    saveDcalcPlanDraft: saveDcalcPlanDraft, readDcalcPlanDraft: readDcalcPlanDraft, clearDcalcPlanDraft: clearDcalcPlanDraft,   // v1.54.0 草稿自动生效/云同步
+    render: render,
     dcWorkdayIndex: dcWorkdayIndex, dcDateKey: dcDateKey,
     dcCalcAnswer: dcCalcAnswer, dcParseCalcText: dcParseCalcText, calcKindOf: calcKindOf,
     dcOcrSheet: dcOcrSheet, dcalcPlanBody: dcalcPlanBody,

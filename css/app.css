@@ -372,6 +372,8 @@ body[data-tab="off"] .view { padding-bottom: calc(92px + var(--safe-b)); }
 }
 .qops button:active { background: #eceffa; }
 .qops button.del { color: var(--danger); margin-left: auto; }
+/* v1.54.0：撤销上一题入库——题卡按钮栏最右边，和「删除」同排 */
+.qops button.undo { color: var(--brand); background: var(--brand-soft, #eef1ff); }
 
 /* 确认页 · 配图管理 */
 .dimg-list { margin: 8px 12px 0; }
