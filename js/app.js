@@ -2869,6 +2869,7 @@
     }
     // 确认页内容有变化时自动存草稿（编辑中随时可恢复）
     if (S.page === 'confirm' && S.session && S.drafts.length) storeDraft();
+    updateUndoSaveBar();   // v1.53.0：入库撤销条跟随页面刷新（有 lastSave 才显示）
     document.querySelectorAll('.tab').forEach(function (b) {
       const to = b.dataset.to || (b.dataset.act === 'cap:start' ? 'capture' : '');
       const activeMap = { home: 'home', bank: 'bank', point: 'bank', review: 'review', settings: 'settings' };
@@ -4666,6 +4667,29 @@
       } else if (state === 'clear') {
         if (el && el.parentNode) el.parentNode.removeChild(el);
       }
+    } catch (e) {}
+  }
+
+  /* v1.53.0：入库撤销条（替代原来浮在屏幕中央的 toast 按钮）。
+     原来「已入库 · ↶ 撤销」是 toast 按钮，3.6 秒就消失、还会被下一次 toast 覆盖，
+     而且正好浮在题卡编辑区上方——改下一题题干点「完成」时经常误触成撤销上一题入库。
+     现在改成顶栏下方的持久细条：不遮挡编辑区、不自动消失，点一次撤销一次，✕ 可关闭。 */
+  function updateUndoSaveBar() {
+    try {
+      let el = document.getElementById('undoSaveBar');
+      if (!el) {
+        el = document.createElement('div');
+        el.id = 'undoSaveBar';
+        el.className = 'undo-save-bar';
+        const tb = document.getElementById('topbar');
+        (tb && tb.parentNode ? tb.parentNode : document.body).insertBefore(el, tb ? tb.nextSibling : document.body.firstChild);
+      }
+      if (!S.lastSave) { el.style.display = 'none'; return; }
+      const txt = String((S.lastSave.draft && S.lastSave.draft.text) || '').replace(/\s+/g, ' ').slice(0, 22);
+      el.innerHTML = '<span class="usb-txt">✓ 已入库：' + esc(txt) + (txt.length >= 22 ? '…' : '') + '</span>' +
+        '<button class="usb-btn" data-act="undo:saveOne">↶ 撤销入库</button>' +
+        '<button class="usb-x" data-act="undo:saveHide" aria-label="关闭撤销提示">✕</button>';
+      el.style.display = '';
     } catch (e) {}
   }
 
@@ -9385,19 +9409,25 @@
         clearSession();
         clearDraftStore();
         S.cache.homeDraft = null;
-        UI.toast('已入库，这批题全部完成', 4200, { label: '↶ 撤销', act: 'undo:saveOne' });
+        UI.toast('已入库，这批题全部完成', 2600);   // v1.53.0：撤销走顶部持久条，不用中央 toast 按钮（误触源头）
         await navigate('bank');
         return;
       }
       storeDraft();
-      UI.toast('已入库 1 道，剩 ' + S.drafts.length + ' 道', 3600, { label: '↶ 撤销', act: 'undo:saveOne' });
+      UI.toast('已入库 1 道，剩 ' + S.drafts.length + ' 道（撤销点顶部「↶ 撤销入库」）', 3000);
       await render();
+    },
+    /* v1.53.0：关掉撤销条（不再给撤销机会，但不撤销已入库的题） */
+    'undo:saveHide': function () {
+      S.lastSave = null;
+      updateUndoSaveBar();
     },
     /* 撤销「保存并入库」：删掉刚入库的那道题，把草稿原样放回原位 */
     'undo:saveOne': async function () {
       const ls = S.lastSave;
       if (!ls) { UI.toast('没有可撤销的入库'); return; }
       S.lastSave = null;
+      updateUndoSaveBar();   // v1.53.0：撤销后立刻收起顶部撤销条
       try { await Store.Questions.remove(ls.id); } catch (e) { /* 已不存在也继续恢复草稿 */ }
       if (!S.session) S.session = ls.session;
       S.session.stage = 'confirm';
@@ -12947,7 +12977,7 @@
     lessonUnitOf: lessonUnitOf, lessonUnitOfDraft: lessonUnitOfDraft, lessonChoices: lessonChoices,
     isReviewUnit: isReviewUnit, draftReviewUnits: draftReviewUnits, reviewPickSheet: reviewPickSheet, applyReviewUnits: applyReviewUnits, ptypeApplyOrder: ptypeApplyOrder, PracticeTypes: PracticeTypes,
     PracticeTypes: PracticeTypes,
-    syncPushNow: syncPushNow, syncPullNow: syncPullNow, syncReady: syncReady, bootSyncBanner: bootSyncBanner,
+    syncPushNow: syncPushNow, syncPullNow: syncPullNow, syncReady: syncReady, bootSyncBanner: bootSyncBanner, updateUndoSaveBar: updateUndoSaveBar,
     sanitizeOrphanPointRefs: sanitizeOrphanPointRefs, autoAssignUnitsBySuffix: autoAssignUnitsBySuffix,
     syncCatalogLessons: syncCatalogLessons, isPhoneUi: isPhoneUi,
     buildSyncPayload: buildSyncPayload, applySyncDoc: applySyncDoc, openQTextLight: openQTextLight,

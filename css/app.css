@@ -1114,6 +1114,24 @@ body.dimg-reording * { cursor: grabbing !important; }
 .dc-rst-colon { font-size: 44px; font-weight: 700; color: var(--ink, #222); margin: 0 2px; }
 .dc-rst-lbl { font-size: 15px; color: var(--ink-3); align-self: flex-end; padding-bottom: 26px; }
 
+/* v1.53.0：入库撤销条（顶栏下方常驻，替代原来会误触的中央 toast 按钮） */
+.undo-save-bar {
+  display: flex; align-items: center; gap: 8px;
+  padding: 7px 12px; background: var(--ok-soft, #e7f8ef);
+  border-bottom: 1px solid #b7e4cd; color: var(--ink, #111827);
+  font-size: 12.5px; line-height: 1.4;
+}
+.undo-save-bar[style*="none"] { display: none; }
+.undo-save-bar .usb-txt { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.undo-save-bar .usb-btn {
+  flex: none; border: 1px solid var(--ok, #12b76a); background: var(--ok, #12b76a); color: #fff;
+  border-radius: 8px; padding: 5px 10px; font-size: 12px; font-weight: 700; cursor: pointer;
+}
+.undo-save-bar .usb-x {
+  flex: none; border: 0; background: transparent; color: var(--ink-3, #98a2b3);
+  font-size: 15px; line-height: 1; padding: 2px 4px; cursor: pointer;
+}
+
 /* v1.52.0：新设备首屏云同步状态条（拉取中 / 成功 / 失败） */
 .sync-boot {
   display: flex; align-items: center; gap: 10px;

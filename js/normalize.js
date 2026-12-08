@@ -111,7 +111,10 @@ const Normalize = (function () {
 
   function pretty(name) {
     let t = String(name || '').trim().replace(/\s+/g, '');
-    t = t.replace(/^[0-9]+[.、．)）]/, '');
+    /* v1.53.0：序号剥离只针对「1. 三角形」这种列表编号；
+       「2、5、3的倍数」开头 2 是内容（2 的倍数），后面紧跟数字，不能当序号剥掉，
+       否则会被并进已有的「5、3的倍数」考点。 */
+    t = t.replace(/^[0-9]+[.、．)）](?=[^\d])/, '');
     t = t.replace(/[，。、；：]$/, '');
     return t.slice(0, 16);
   }
