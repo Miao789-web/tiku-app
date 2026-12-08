@@ -4268,6 +4268,29 @@
     UI.sheet({ title: '导出数据', body: body });
   }
 
+  /** v1.55.0：导入前的数量核对——题少 / 图少 / 版本旧的导入包默认只合并不覆盖，
+   *  界面上把本机和导入包的题数、配图数都摊开，不能让老师「导入了少的还不知情」。 */
+  async function importCheck(data, what) {
+    const pv = await Store.previewImport(data);
+    const l = pv.local, i = pv.incoming;
+    const sizeText = '本机 ' + l.questions + ' 题 / ' + l.images + ' 张配图；导入包 ' + i.questions + ' 题 / ' + i.images + ' 张配图';
+    const oldText = pv.old ? '；其中 ' + pv.old + ' 道题的导入版本更早' : '';
+    if (pv.smaller || pv.old) {
+      const pick = await UI.choose({
+        title: '导入数据比本机少，先确认',
+        text: what + '：' + sizeText + oldText + '。默认只补充本机没有的题，已有题和配图保持本机版本——确要用导入包盖掉本机更多的题/图，再选第二项。',
+        opts: [
+          { label: '只合并不覆盖（推荐）', value: 'safe', kind: 'primary' },
+          { label: '仍然用导入包覆盖（有风险）', value: 'force' }
+        ]
+      });
+      if (pick === null) return null;
+      return { force: pick === 'force', pv: pv, sizeText: sizeText };
+    }
+    const ok = await UI.confirm(what + '：' + sizeText + '；新增 ' + pv.add + ' 题、更新 ' + pv.up + ' 题。继续导入？');
+    return ok ? { force: false, pv: pv, sizeText: sizeText } : null;
+  }
+
   function dcodeImportSheet() {
     UI.sheet({ title: '粘贴数据码导入', body:
       '<p class="muted" style="margin-bottom:10px">把另一台设备生成的数据码整段粘贴到下面（微信里长按 → 复制，到这里长按 → 粘贴），点「检查并导入」确认合并。</p>' +
@@ -4292,6 +4315,8 @@
 
   async function buildSyncPayload() {
     const data = await Store.exportAll();
+    /* v1.55.0：配图本身不进云端，但张数要带上去——各设备一眼看出谁的图更多，少盖多时才有依据 */
+    const imageCount = Store.imageCount(data.questions);
     const qs = data.questions.map(function (q) {
       const c = Object.assign({}, q);
       delete c.images;      // 配图不进云端
@@ -4301,7 +4326,7 @@
     const stamps = Catalog.stamps();
     const delAt = {};
     (Store.deletionsDetailed ? Store.deletionsDetailed() : []).forEach(function (e) { if (e && e.id) delAt[e.id] = e.at || 0; });
-    return { questions: qs, points: data.points, papers: data.papers, deleted: Store.deletions(), deletedAt: delAt,
+    return { questions: qs, points: data.points, papers: data.papers, imageCount: imageCount, deleted: Store.deletions(), deletedAt: delAt,
       /* v1.34.0：考点删除也进云端（带时间戳），另一台设备不会再把它推回来 */
       deletedPoints: (Store.pointDeletions ? Store.pointDeletions() : []),
       savedAt: Date.now(),
@@ -4344,21 +4369,31 @@
          防止某台旧设备 / 刚清过数据的设备用少的数据把云端多的覆盖掉 */
       try {
         const docs = await window.CloudSync.pull();
-        let remoteN = 0;
+        let remoteN = 0, remoteImg = 0;
         (docs || []).forEach(function (d) {
-          const c = d && d.payload && Array.isArray(d.payload.questions) ? d.payload.questions.length : 0;
+          const p = d && d.payload;
+          const c = p && Array.isArray(p.questions) ? p.questions.length : 0;
           if (c > remoteN) remoteN = c;
+          const ic = Number(p && p.imageCount) || 0;   // v1.55.0：旧快照没有这个字段，按 0 处理
+          if (ic > remoteImg) remoteImg = ic;
         });
-        if (remoteN - payload.questions.length >= 10) {
+        const localImg = Number(payload.imageCount) || 0;
+        /* v1.55.0：题少 >=10 或配图更少，都不让少的数据悄悄盖掉多的 */
+        const lessQ = remoteN - payload.questions.length >= 10;
+        const lessImg = remoteImg > localImg;
+        if (lessQ || lessImg) {
+          const why = (lessQ ? '题目 云端 ' + remoteN + ' / 本机 ' + payload.questions.length : '') +
+            (lessQ && lessImg ? '；' : '') +
+            (lessImg ? '配图 云端 ' + remoteImg + ' 张 / 本机 ' + localImg + ' 张' : '');
           if (quiet) {
             // 自动同步不弹窗：暂停这次上传，把原因写进同步状态，等老师手动处理
-            S.syncMsg = '云端题目（' + remoteN + '）比本机（' + payload.questions.length + '）多，已暂停上传以防覆盖；请点「立即同步一次」先合并';
-            if (!syncFailTold) { syncFailTold = true; UI.toast('云端题目更多，自动上传已暂停以防覆盖；请手动点「立即同步一次」先合并', 4800); }
+            S.syncMsg = '云端数据更多（' + why + '），已暂停上传以防覆盖；请点「立即同步一次」处理';
+            if (!syncFailTold) { syncFailTold = true; UI.toast('云端题目/配图更多，自动上传已暂停以防覆盖；请手动点「立即同步一次」', 4800); }
             return false;
           }
           const pick = await UI.choose({
-            title: '云端题目更多，先合并再上传？',
-            text: '本机 ' + payload.questions.length + ' 题 / 云端 ' + remoteN + ' 题。现在上传等于用较少的数据覆盖较多的，云端多出来的题会丢。建议先把云端合并下来再上传。',
+            title: '云端数据更多，先合并再上传？',
+            text: why + '。现在上传等于用较少的数据覆盖较多的。云端配图本身不存，合并只能补文字；配图请从图多的那台设备「导出 / 导入」搬过来。',
             opts: [
               { label: '先合并云端再上传（推荐）', value: 'merge', kind: 'primary' },
               { label: '仍然上传（以本机为准）', value: 'go' }
@@ -6830,7 +6865,9 @@
 
       return '' +
         '<section class="card" style="margin-top:8px">' +
-          '<div class="row between"><div><div style="font-weight:700">' + (st.questions || 0) + ' 道题 · ' + (st.points || 0) + ' 个考点</div></div>' +
+          '<div class="row between"><div><div style="font-weight:700">' + (st.questions || 0) + ' 道题 · ' + (st.points || 0) + ' 个考点 · ' +
+            (st.images || 0) + ' 张配图</div>' +
+            '<p class="muted mt4" style="font-size:12px">配图只存本机、不上云——各设备数量不同时，用「导出 / 导入」把图搬齐</p></div>' +
             '<span class="chip brand">v' + CONFIG.app.version + '</span></div>' +
         '</section>' +
 
@@ -12436,12 +12473,12 @@
       if (meta.error) throw new Error(meta.error);
       if (!meta.exists) { UI.toast('电脑上还没有备份，先在任一设备点「备份本机数据到电脑」'); return; }
       const when = String(meta.savedAt || '').replace('T', ' ').slice(0, 16);
-      const ok = await UI.confirm('电脑上的备份保存于 ' + when + '，共 ' + meta.questions +
-        ' 题。合并到本机？\\n（相同题目以电脑版本为准，本机新增的题目保留）');
-      if (!ok) return;
       const data = await (await fetch('/api/sync?full=1')).json();
-      const res = await Store.importAll(data);
-      UI.toast('已合并 ' + res.questions + ' 题');
+      const chk = await importCheck(data, '电脑备份（' + when + '）');
+      if (!chk) return;
+      const res = await Store.importAll(data, { force: chk.force });
+      UI.toast('已合并 ' + res.questions + ' 题（新增 ' + res.added + '、更新 ' + res.updated +
+        (res.skipped ? '、保留本机 ' + res.skipped : '') + '）');
       await render();
     },
     'data:import': function () {
@@ -12454,9 +12491,13 @@
         try {
           const text = await f.text();
           const parsed = JSON.parse(text);
-          const res = await Store.importAll(parsed);
+          const chk = await importCheck(parsed, 'JSON 备份');
+          if (!chk) return;
+          const res = await Store.importAll(parsed, { force: chk.force });
           const dn = mergeImportedDraft(parsed.draft);
-          UI.toast('导入 ' + res.questions + ' 题' + (dn ? '；草稿并入 ' + dn + ' 道（回首页继续编辑）' : ''), 3000);
+          UI.toast('导入 ' + res.questions + ' 题（新增 ' + res.added + '、更新 ' + res.updated +
+            (res.skipped ? '、保留本机 ' + res.skipped : '') + '）' +
+            (dn ? '；草稿并入 ' + dn + ' 道（回首页继续编辑）' : ''), 3800);
           await render();
         } catch (e) {
           UI.toast('导入失败：' + e.message, 2600);
@@ -12511,14 +12552,16 @@
       catch (e) { UI.toast('读取失败：' + (e.message || e), 4200); return; }
       const me = window.CloudSync.deviceId();
       const list = (rows || []).map(function (r) {
-        const qs = (r.payload && r.payload.questions) || [];
-        return { name: r.device_name || '未命名', id: r.device || '', q: qs.length, at: r.updated_at || 0, mine: r.device === me };
+        const p = r.payload || {};
+        const qs = p.questions || [];
+        return { name: r.device_name || '未命名', id: r.device || '', q: qs.length, img: Number(p.imageCount) || 0,
+          at: r.updated_at || 0, mine: r.device === me };
       }).sort(function (a, b) { return b.at - a.at; });
-      const body = '<p class="muted" style="margin-bottom:8px">云端每台设备一行（只存文字，不含配图）。题数为 0 说明那台没传过题。</p>' +
+      const body = '<p class="muted" style="margin-bottom:8px">云端每台设备一行（只存文字，配图数由各设备上报）。题数为 0 说明那台没传过题。</p>' +
         (list.length ? list.map(function (r) {
           return '<div class="row between" style="padding:9px 2px;border-bottom:0.5px solid var(--line);align-items:center;gap:8px">' +
             '<span style="font-size:14px;font-weight:600">' + esc(r.name) + (r.mine ? '<span class="muted" style="font-weight:400;font-size:12px">（这台）</span>' : '') + '</span>' +
-            '<span class="muted" style="font-size:12.5px">' + r.q + ' 题 · ' +
+            '<span class="muted" style="font-size:12.5px">' + r.q + ' 题 · ' + r.img + ' 张图 · ' +
             (r.at ? esc(new Date(r.at).toLocaleString('zh-CN', { month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit' })) : '—') + '</span></div>';
         }).join('') : '<div class="empty small" style="padding:14px">云端还没有任何设备记录</div>') +
         '<p class="muted mt12">手机看不到自己/题数是 0：在手机上打开同一个线上链接 → 我的 → 看「上次上传」；传不上去时这里会写原因（多半是被微信内置浏览器拦了，换 Safari / Chrome 打开）。</p>';
@@ -12580,22 +12623,18 @@
       let data;
       try { data = dcodeDecode(ta.value); }
       catch (e) { UI.toast(e.message, 3200); return; }
-      const existed = await DB.all('questions');
-      const exIds = {};
-      existed.forEach(function (q) { exIds[q.id] = 1; });
-      let add = 0, upd = 0, imgs = 0;
-      data.questions.forEach(function (q) {
-        if (exIds[q.id]) upd++; else add++;
-        imgs += (q.images || []).length;
-      });
-      const ok = await UI.confirm('码里共 ' + data.questions.length + ' 道题：新增 ' + add + '、更新 ' + upd + '，配图 ' + imgs + ' 张。\n合并到本机题库？（相同编号的题会被码里的版本覆盖，本机其他题不动）');
-      if (!ok) return;
+      let chk;
+      try { chk = await importCheck(data, '数据码'); } catch (e) { UI.toast(e.message || '检查导入包失败', 3000); return; }
+      if (!chk) return;
+      let res;
       try {
-        await Store.importAll(data);
+        res = await Store.importAll(data, { force: chk.force });
       } catch (e) { UI.toast('导入失败：' + (e.message || e), 3000); return; }
       const dn = mergeImportedDraft(data.draft);
       UI.close();
-      UI.toast('已合并：新增 ' + add + ' 题、更新 ' + upd + ' 题' + (dn ? '；草稿并入 ' + dn + ' 道（回首页继续编辑）' : ''), 3400);
+      UI.toast('已合并：新增 ' + res.added + ' 题、更新 ' + res.updated + ' 题' +
+        (res.skipped ? '，保留本机版本 ' + res.skipped + ' 题' : '') +
+        (dn ? '；草稿并入 ' + dn + ' 道（回首页继续编辑）' : ''), 3800);
       await render();
     },
 

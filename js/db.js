@@ -450,12 +450,44 @@ const Store = (function () {
   };
 
   /* ---------- 统计 ---------- */
+  /* v1.55.0：配图张数（题目 images 数组之和；云同步不传图，这个数字只在各设备本机算） */
+  function imageCount(qs) {
+    return (qs || []).reduce(function (n, q) {
+      return n + (q && Array.isArray(q.images) ? q.images.length : 0);
+    }, 0);
+  }
+
+  /** v1.55.0：导入前先算「本机 / 导入包」的题数、配图数、覆盖情况，供界面提示 + 防少盖多 */
+  async function previewImport(data) {
+    if (!data || !Array.isArray(data.questions)) throw new Error('文件格式不正确');
+    const localQs = await DB.all('questions');
+    const inQs = data.questions;
+    const byId = {};
+    localQs.forEach(function (q) { byId[q.id] = q; });
+    let add = 0, upd = 0, old = 0;
+    inQs.forEach(function (q) {
+      const lq = q && byId[q.id];
+      if (!lq) { add++; return; }
+      if ((q.updatedAt || 0) < (lq.updatedAt || 0)) { old++; return; }   // 旧版本不许盖新的
+      upd++;
+    });
+    const local = { questions: localQs.length, images: imageCount(localQs) };
+    const incoming = { questions: inQs.length, images: imageCount(inQs) };
+    return {
+      local: local, incoming: incoming, add: add, up: upd, old: old,
+      /* 题少或图少都算「少的数据」——默认不让它覆盖本机已有的题/图 */
+      smaller: incoming.questions < local.questions || incoming.images < local.images,
+      exportedAt: data.exportedAt || data.savedAt || ''
+    };
+  }
+
   async function stats() {
     const qs = await DB.all('questions');
     const points = await DB.all('points');
     const now = Date.now();
     return {
       questions: qs.length,
+      images: imageCount(qs),
       points: points.filter(p => (p.count || 0) > 0).length,
       mastered: qs.filter(q => q.status === 'mastered').length,
       todo: qs.filter(q => q.status !== 'mastered').length,
@@ -476,8 +508,17 @@ const Store = (function () {
     };
   }
 
-  async function importAll(data) {
+  /** v1.55.0：导入合并。
+   *  默认「少不盖多 + 旧不盖新」：导入包题数/配图比本机少，或同一道题的更新时间更早 → 保留本机版本，
+   *  只补充本机没有的题；只有 opt.force 才按老规则用导入包覆盖，且要先经过界面确认。 */
+  async function importAll(data, opt) {
     if (!data || !Array.isArray(data.questions)) throw new Error('文件格式不正确');
+    opt = opt || {};
+    const pv = await previewImport(data);
+    const keepLocal = pv.smaller && !opt.force;
+    const localQs = await DB.all('questions');
+    const byId = {};
+    localQs.forEach(function (q) { byId[q.id] = q; });
     const points = Array.isArray(data.points) ? data.points : [];
     // 简单去重：同 id 覆盖，同 norm+subject+grade 复用已有考点
     const existed = await DB.all('points');
@@ -491,7 +532,15 @@ const Store = (function () {
       else { byNorm[key] = p; toAdd.push(p); }
     });
     if (toAdd.length) await DB.bulkPut('points', toAdd);
-    const qs = data.questions.map(function (q) {
+    const qs = [];
+    let added = 0, updated = 0, skipped = 0;
+    data.questions.forEach(function (q) {
+      const lq = q && byId[q.id];
+      if (lq) {
+        const older = (q.updatedAt || 0) < (lq.updatedAt || 0);
+        if (keepLocal || older) { skipped++; return; }   // 题/图更少或版本更旧 → 本机不动
+        updated++;
+      } else { added++; }
       if (remap[q.pointId]) q.pointId = remap[q.pointId];
       // 多考点数组里的 id 也要跟着归并后的真实 id 走
       if (Array.isArray(q.points)) {
@@ -500,16 +549,19 @@ const Store = (function () {
         });
       }
       if (!q.id) q.id = Util.uid('q');
-      return q;
+      qs.push(q);
     });
-    await DB.bulkPut('questions', qs);
+    if (qs.length) await DB.bulkPut('questions', qs);
     if (Array.isArray(data.papers) && data.papers.length) await DB.bulkPut('papers', data.papers);
     await Points.recount();
     notifyChange();
-    return { questions: qs.length, points: toAdd.length };
+    return {
+      questions: qs.length, added: added, updated: updated, skipped: skipped,
+      points: toAdd.length, preview: pv, keptLocal: keepLocal
+    };
   }
 
-  return { Assets, Questions, Points, Papers, Mastery, stats, exportAll, importAll, onChange,
+  return { Assets, Questions, Points, Papers, Mastery, stats, imageCount, previewImport, exportAll, importAll, onChange,
     deletions: readDeleted, deletionsDetailed: readDeletedDetailed,
     pointDeletions: readDeletedPoints, addDeletedPoint: addDeletedPoint,
     clearDeletions: clearDeletions };
