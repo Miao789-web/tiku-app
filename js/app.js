@@ -4785,7 +4785,10 @@
     const ld = {}, gd = {};
     roomLDel().forEach(function (id) { ld[id] = 1; });
     roomGDel().forEach(function (d) { gd[d.id] = 1; });
-    return (msgs || []).filter(function (m) { return m && m.id && !ld[m.id] && !gd[m.id]; });
+    // 原文被删后，它的确认/回复反馈也不该再冒出来（反馈靠 to 指回原文）
+    return (msgs || []).filter(function (m) {
+      return m && m.id && !ld[m.id] && !gd[m.id] && !ld[m.to] && !gd[m.to];
+    });
   }
   /** v1.57.0：已确认的消息只留当天；过天自动从云端清掉（未确认的一直留） */
   function roomPrune(list, now) {
@@ -4880,7 +4883,9 @@
     if (JSON.stringify(old) !== JSON.stringify(merged) || pr.changed || du.changed) {
       roomSave(merged);
       if (pr.changed || du.changed) scheduleRoomPush();   // 把清理结果写回云端
-      if (S.room.open && sheetRoot.classList.contains('show') && !document.getElementById('dlgInput') && !document.getElementById('roomText') && !document.getElementById('roomAt')) roomSheet();
+      // 有正在输入的框时别重绘，免得把学生写到一半的回复 / 老师定时内容冲掉
+      const typing = ['dlgInput', 'roomText', 'roomAt', 'roomReplyText', 'roomSchedText'].some(function (id) { return !!document.getElementById(id); });
+      if (S.room.open && sheetRoot.classList.contains('show') && !typing) roomSheet();
       if (!silent) UI.toast('收到 ' + Math.max(0, merged.length - old.length) + ' 条新消息');
     }
     return merged.length - old.length;
@@ -12895,7 +12900,8 @@
     'room:more': function () { S.room.recordLimit = (S.room.recordLimit || 3) + ROOM_RECORD_PAGE; roomSheet(); },
     'room:del': function (d) { roomDel(d.id, false); },
     'room:delSync': function (d) { roomDel(d.id, true); },
-    'room:schedCancel': function (d) { roomDel(d.id, false); },
+    // 取消定时必须写同步墓碑：否则云端还留着这条，到点又转正发给学生
+    'room:schedCancel': function (d) { roomDel(d.id, true); },
     'room:schedOpen': function () {
       const t = Date.now() + 30 * 60 * 1000;
       const d = new Date(t);
