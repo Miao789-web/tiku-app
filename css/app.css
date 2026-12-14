@@ -1165,3 +1165,33 @@ body.dimg-reording * { cursor: grabbing !important; }
 .dgroup::before { content: ""; width: 100%; border-top: 1px dashed var(--line); margin-bottom: 2px; }
 .dgroup b { font-size: 14px; color: var(--ink); }
 .dgroup span { font-size: 12px; color: var(--ink-3); }
+
+/* ---------------- v1.56.0 教室消息球（手机 ⇄ 教室桌面） ---------------- */
+.room-fab {
+  position: fixed; z-index: 56;
+  right: max(14px, calc(50vw - 260px + 14px));
+  bottom: calc(64px + var(--safe-b));
+  width: 52px; height: 52px; border-radius: 50%; padding: 0;
+  background: linear-gradient(135deg, #ff7a45, #f5483c); color: #fff;
+  border: 2px solid #fff; box-shadow: 0 6px 18px rgba(245,72,60,.38);
+  cursor: pointer; line-height: 1;
+}
+.room-fab .rf-ico { font-size: 22px; }
+.room-fab .rf-badge {
+  position: absolute; top: -7px; right: -7px; min-width: 21px; height: 21px;
+  padding: 0 5px; border-radius: 11px; background: #fff; color: #e5302a;
+  border: 2px solid #f5483c; font-size: 11px; font-weight: 800; line-height: 17px;
+  box-shadow: 0 1px 4px rgba(0,0,0,.18);
+}
+/* 学生投屏页：球放大一点，方便教室远处点到；放在缩放控件下方 */
+body[data-tab="off"] .room-fab {
+  width: 62px; height: 62px; bottom: 24px;
+  right: 12px; box-shadow: 0 8px 24px rgba(245,72,60,.5);
+}
+body[data-tab="off"] .room-fab .rf-ico { font-size: 27px; }
+.rf-msg { border: 1px solid var(--line); border-radius: 12px; padding: 10px 12px; margin-bottom: 10px; background: var(--panel-2, #fafbfe); }
+.rf-msg.done { border-left: 3px solid var(--ok, #2e9e5b); }
+.rf-when { font-size: 12px; color: var(--ink-3); margin-bottom: 5px; }
+.rf-text { font-size: 14.5px; line-height: 1.6; white-space: pre-wrap; word-break: break-word; }
+.rf-fb { margin-top: 7px; padding: 6px 9px; border-radius: 8px; background: rgba(46,158,91,.1); color: #1d7a48; font-size: 13px; }
+@media print { .room-fab { display: none !important; } }

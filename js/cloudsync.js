@@ -266,6 +266,33 @@
     });
   }
 
+  /* ---------------- v1.56.0：按自定义 device 读写单行（师生消息通道） ----------------
+     题库同步是按「本机 device」整行覆盖的；教室投屏页本机题库是空的，不能走那条通道
+     （既会被「少不盖多」拦住，又可能用空题库盖掉云端）。消息改用一个固定 device 的
+     独立行（tiku.room.tag），手机 / 教室两端都读写这一行，跟题库同步彻底解耦。 */
+  function pushAs(device, payload, hash) {
+    var row = {
+      device: device,
+      device_name: deviceName(),
+      updated_at: Date.now(),
+      hash: hash || hashOf(JSON.stringify(payload || {})),
+      payload: payload
+    };
+    var job = sameOrigin()
+      ? getClient().then(function (c) { return c.database.from(CFG.table).upsert(row).select(); })
+          .then(function (r) { if (r && r.error) throw new Error(r.error.message || '上传失败'); })
+      : callBridge('upsert', row);
+    return job.then(function () { status.lastPush = Date.now(); return true; });
+  }
+
+  function pullOne(device) {
+    return pull().then(function (rows) {
+      var hit = null;
+      (rows || []).forEach(function (r) { if (r && r.device === device) hit = r; });
+      return hit;
+    });
+  }
+
   window.CloudSync = {
     cfg: CFG,
     originOk: originOk,
@@ -276,7 +303,9 @@
     setDeviceName: setDeviceName,
     hashOf: hashOf,
     push: push,
+    pushAs: pushAs,
     pull: pull,
+    pullOne: pullOne,
     diag: diag,
     status: status
   };

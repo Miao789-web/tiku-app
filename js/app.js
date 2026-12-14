@@ -43,7 +43,8 @@
     reviewCfg: { subject: '全部', scope: 'due', limit: 10 },
     review: null,
     dcExpand: false,                 // 每日计算设置：是否展开（设置过之后默认折叠）
-    kb: { open: false, target: null, more: false, upper: true }  // 数学键盘状态
+    kb: { open: false, target: null, more: false, upper: true },  // 数学键盘状态
+    room: { msgs: [], open: false, err: '' }   // v1.56.0 教室消息：本地缓存 / 弹层开关 / 上次错误
   };
 
   (function loadDefaults() {
@@ -4711,6 +4712,201 @@
       await render();
     }
     return applied;
+  }
+
+  /* =========================================================
+   * v1.56.0 教室消息球（手机 ⇄ 教室桌面）：独立云端行，不走题库同步
+   * ---------------------------------------------------------
+   * 教室投屏页本机题库是空的，若走题库快照会被「少不盖多」拦住、甚至用空题库盖掉云端；
+   * 所以消息单独存一行 CloudSync 记录（device = tiku.room.tag），两端都读写这一行。
+   * 本地缓存 tiku.room.msgs，合并按 id + (to|by|kind) 去重，谁先写都不丢。
+   * ======================================================= */
+  const ROOM_CLOUD_KEY = 'tiku.room.tag';
+  const ROOM_LOCAL_KEY = 'tiku.room.msgs';
+  const ROOM_SEEN_KEY = 'tiku.room.seen';
+  const ROOM_MAX = 200;
+
+  function roomLoad() {
+    try {
+      const a = JSON.parse(localStorage.getItem(ROOM_LOCAL_KEY) || '[]');
+      return Array.isArray(a) ? a.slice(-ROOM_MAX) : [];
+    } catch (e) { return []; }
+  }
+  function roomSave(msgs) {
+    const a = (msgs || []).slice(-ROOM_MAX);
+    try { localStorage.setItem(ROOM_LOCAL_KEY, JSON.stringify(a)); } catch (e) {}
+    S.room.msgs = a;
+    updateRoomFab();
+    return a;
+  }
+  /** 合并两端消息：按 id 去重；确认/回复按 to+by+kind 去重（同一台学生设备只算一次） */
+  function roomMerge(local, remote) {
+    const out = [];
+    const ids = {}, act = {};
+    ([]).concat(local || [], remote || []).forEach(function (m) {
+      if (!m || !m.id) return;
+      if (m.kind === 'ack' || m.kind === 'reply') {
+        const k = (m.to || '') + '|' + (m.by || m.did || '') + '|' + m.kind;
+        if (act[k]) return;
+        act[k] = 1;
+      }
+      if (ids[m.id]) return;
+      ids[m.id] = 1;
+      out.push(m);
+    });
+    out.sort(function (a, b) { return (a.at || 0) - (b.at || 0); });
+    return out.slice(-ROOM_MAX);
+  }
+  /** 教室球上的数字：老师发出、还没有任何学生「确认收到 / 回复」的消息 */
+  function roomPending(msgs) {
+    const list = msgs || S.room.msgs || [];
+    const done = {};
+    list.forEach(function (m) { if (m && (m.kind === 'ack' || m.kind === 'reply') && m.to) done[m.to] = 1; });
+    return list.filter(function (m) {
+      return m && m.role === 'teacher' && m.kind === 'text' && !done[m.id];
+    }).length;
+  }
+  /** 手机上的数字：学生反馈（确认/回复）里，上次打开之后新到的 */
+  function roomFeedbackNew(msgs) {
+    const list = msgs || S.room.msgs || [];
+    let seen = 0;
+    try { seen = Number(localStorage.getItem(ROOM_SEEN_KEY)) || 0; } catch (e) {}
+    return list.filter(function (m) {
+      return m && m.role === 'student' && (m.at || 0) > seen;
+    }).length;
+  }
+  function roomMarkSeen() {
+    try { localStorage.setItem(ROOM_SEEN_KEY, String(Date.now())); } catch (e) {}
+    updateRoomFab();
+  }
+  function roomMine() {
+    let did = '', name = '';
+    try { did = window.CloudSync.deviceId(); name = window.CloudSync.deviceName(); } catch (e) {}
+    return { did: did || 'local', name: name || (S.studentMode ? '教室' : '手机') };
+  }
+  function roomNew(kind, text, to) {
+    const me = roomMine();
+    return {
+      id: 'm' + Date.now().toString(36) + Math.random().toString(36).slice(2, 6),
+      role: S.studentMode ? 'student' : 'teacher',
+      kind: kind, text: String(text || '').slice(0, 500), to: to || '',
+      at: Date.now(), by: me.name, did: me.did
+    };
+  }
+  /** 从云端行拉消息并合到本地；有新消息时刷新悬浮球 / 打开着的消息弹层 */
+  async function roomPull(silent) {
+    if (!window.CloudSync || !window.CloudSync.pullOne) return 0;
+    let doc;
+    try { doc = await window.CloudSync.pullOne(ROOM_CLOUD_KEY); } catch (e) { return 0; }
+    const incoming = (doc && doc.payload && Array.isArray(doc.payload.msgs)) ? doc.payload.msgs : [];
+    const old = roomLoad();
+    const merged = roomMerge(old, incoming);
+    if (JSON.stringify(old) !== JSON.stringify(merged)) {
+      roomSave(merged);
+      if (S.room.open && sheetRoot.classList.contains('show')) roomSheet();
+      if (!silent) UI.toast('收到 ' + Math.max(0, merged.length - old.length) + ' 条新消息');
+    }
+    return merged.length - old.length;
+  }
+  /** 本地消息推到云端独立行；推之前先拉一次合并，避免覆盖另一端刚发的 */
+  async function roomPush() {
+    if (!window.CloudSync || !window.CloudSync.pushAs || !syncReady()) return false;
+    try {
+      const doc = await window.CloudSync.pullOne(ROOM_CLOUD_KEY);
+      const remote = (doc && doc.payload && Array.isArray(doc.payload.msgs)) ? doc.payload.msgs : [];
+      const merged = roomMerge(roomLoad(), remote);
+      roomSave(merged);
+      await window.CloudSync.pushAs(ROOM_CLOUD_KEY, {
+        app: 'tiku-room-v1', msgs: merged, stamp: Date.now(), from: roomMine().name
+      });
+      S.room.err = '';
+      return true;
+    } catch (e) {
+      S.room.err = String(e && e.message || e);
+      UI.toast('消息上传失败：' + S.room.err + '（会自动重试）', 3200);
+      return false;
+    }
+  }
+  function roomAdd(m) {
+    roomSave(roomMerge(roomLoad(), [m]));
+    scheduleRoomPush();
+  }
+  let roomPushTimer = null;
+  function scheduleRoomPush() {
+    clearTimeout(roomPushTimer);
+    roomPushTimer = setTimeout(function () { roomPush(); }, 700);
+  }
+  /** 悬浮球：学生页显示待确认的消息数；老师页显示学生新反馈数（无则仍显示球，可点开发消息） */
+  function updateRoomFab() {
+    let el = document.getElementById('roomFab');
+    if (!el) {
+      el = document.createElement('button');
+      el.id = 'roomFab';
+      el.className = 'room-fab noprint';
+      el.setAttribute('data-act', 'room:open');
+      el.setAttribute('aria-label', '教室消息');
+      (document.body || document.documentElement).appendChild(el);
+    }
+    const n = S.studentMode ? roomPending() : roomFeedbackNew();
+    el.innerHTML = '<span class="rf-ico">' + (S.studentMode ? '✉' : '📢') + '</span>' +
+      (n ? '<span class="rf-badge">' + (n > 99 ? '99+' : n) + '</span>' : '');
+    el.title = S.studentMode ? ('教室消息 · ' + n + ' 条待确认') : ('给教室发消息' + (n ? ' · ' + n + ' 条新反馈' : ''));
+    el.style.display = '';
+  }
+  function roomFeedbackRows() {
+    const msgs = S.room.msgs || [];
+    const byTo = {};
+    msgs.forEach(function (m) {
+      if (m && (m.kind === 'ack' || m.kind === 'reply') && m.to) (byTo[m.to] = byTo[m.to] || []).push(m);
+    });
+    return byTo;
+  }
+  function roomSheet() {
+    const msgs = (S.room.msgs || []).slice();
+    const teacherMsgs = msgs.filter(function (m) { return m.kind === 'text'; });
+    const feedback = roomFeedbackRows();
+    const stu = !!S.studentMode;
+    const body =
+      (stu
+        ? '<p class="muted" style="margin-bottom:10px">老师发来的消息，看完请点「确认收到」；有话要说就点「回复」。</p>'
+        : '<p class="muted" style="margin-bottom:8px">发给教室的消息，学生会点「确认收到」或回复，反馈会显示在这里。</p>' +
+          '<div class="field"><label>消息内容</label><textarea class="textarea" id="roomText" rows="3" placeholder="如：下课留 three 分钟讲第 3 题"> </textarea></div>' +
+          '<button class="btn primary block" data-act="room:send">发送 → 教室</button>') +
+      '<div class="sec-title" style="margin-top:12px">消息记录（' + teacherMsgs.length + '）</div>' +
+      (teacherMsgs.length ? teacherMsgs.slice().reverse().map(function (m) {
+        const fb = (feedback[m.id] || []).map(function (f) {
+          return '<div class="rf-fb">' + esc(f.by || '学生') + ' · ' + (f.kind === 'ack' ? '✓ 已确认收到' : '↩ 回复：' + esc(f.text)) +
+            ' <span class="muted" style="font-size:11px">' + new Date(f.at || 0).toLocaleTimeString('zh-CN', { hour: '2-digit', minute: '2-digit' }) + '</span></div>';
+        }).join('');
+        return '<div class="rf-msg' + (fb ? ' done' : '') + '">' +
+          '<div class="rf-when">' + new Date(m.at || 0).toLocaleString('zh-CN', { month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit' }) +
+            ' · ' + esc(m.by || (m.role === 'teacher' ? '老师' : '学生')) + (fb ? ' <span class="chip ok">已处理</span>' : (stu ? ' <span class="chip warn">待确认</span>' : '')) + '</div>' +
+          '<div class="rf-text">' + esc(m.text) + '</div>' + fb +
+          (stu ? '<div class="row mt8" style="gap:8px"><button class="btn soft grow" data-act="room:ack" data-id="' + m.id + '">✓ 确认收到</button>' +
+            '<button class="btn ghost grow" data-act="room:reply" data-id="' + m.id + '">✎ 回复</button></div>' : '') +
+          '</div>';
+      }).join('') : '<div class="empty small" style="padding:16px">' + (stu ? '老师还没有发消息' : '还没发过消息，在上面输入后点发送') + '</div>') +
+      '<button class="btn ghost block mt12" data-act="room:refresh">↻ 刷新消息</button>' +
+      (S.room.err ? '<p class="small" style="color:var(--warn);margin-top:8px">上次上传失败：' + esc(S.room.err) + '</p>' : '');
+    UI.sheet({
+      title: stu ? '教室消息（' + roomPending() + ' 条待确认）' : '给教室发消息',
+      body: body,
+      onMount: function () { if (!stu) roomMarkSeen(); else setTimeout(roomMarkSeen, 1200); }
+    });
+    S.room.open = true;
+  }
+  function roomStart() {
+    S.room.msgs = roomLoad();
+    updateRoomFab();
+    if (!window.CloudSync || !syncReady()) return;
+    roomPull(true);
+    // 消息要近实时：页面可见时每 6 秒拉一次（题库同步仍保持 60 秒，互不干扰）
+    setInterval(function () {
+      if (!document.hidden) roomPull(true);
+    }, 6000);
+    document.addEventListener('visibilitychange', function () {
+      if (!document.hidden) { roomPull(true); updateRoomFab(); }
+    });
   }
 
   /* v1.52.0：新设备首屏同步状态条。
@@ -12505,6 +12701,38 @@
       };
       input.click();
     },
+    /* ---- v1.56.0 教室消息：手机 ⇄ 教室桌面 ---- */
+    'room:open': async function () {
+      if (window.CloudSync && syncReady()) { await roomPull(true); }
+      roomSheet();
+    },
+    'room:send': async function () {
+      const el = document.getElementById('roomText');
+      const text = ((el && el.value) || '').trim();
+      if (!text) { UI.toast('先写点内容再发'); return; }
+      roomAdd(roomNew('text', text));
+      if (el) el.value = '';
+      UI.toast('已发送，正在上传云端…');
+      roomSheet();
+    },
+    'room:ack': async function (d) {
+      roomAdd(roomNew('ack', '', d.id));
+      roomSheet();
+      UI.toast('已确认收到，反馈已发到老师手机');
+    },
+    'room:reply': async function (d) {
+      const v = await UI.prompt({ title: '回复老师', rows: 4, placeholder: '写回复内容…' });
+      if (!v || !v.trim()) return;
+      roomAdd(roomNew('reply', v.trim(), d.id));
+      roomSheet();
+      UI.toast('回复已发出，老师手机上能看到');
+    },
+    'room:refresh': async function () {
+      if (!syncReady()) { UI.toast('要用 WorkBuddy 线上链接才能收发云端消息', 3200); return; }
+      const n = await roomPull(true);
+      roomSheet();
+      UI.toast(n > 0 ? '拉到 ' + n + ' 条新消息' : '已是最新消息');
+    },
     /* ---- 自动同步（云端文字快照） ---- */
     'sync:now': async function () {
       if (!syncReady()) {
@@ -13064,7 +13292,12 @@
     imgEditState: function () { return IE ? { rot: IE.rot, flipH: IE.flipH, flipV: IE.flipV, src: IE.src } : null; },
     imgGridHtml: imgGridHtml, openImgLight: openImgLight,
     fileFingerprint: fileFingerprint, textFingerprint: textFingerprint,
-    findImport: findImport, noteImport: noteImport, saveQSolution: saveQSolution };
+    findImport: findImport, noteImport: noteImport, saveQSolution: saveQSolution,
+    /* v1.56.0 教室消息 */
+    ROOM_CLOUD_KEY: ROOM_CLOUD_KEY, roomLoad: roomLoad, roomSave: roomSave, roomMerge: roomMerge,
+    roomPending: roomPending, roomFeedbackNew: roomFeedbackNew, roomNew: roomNew,
+    roomPull: roomPull, roomPush: roomPush, roomAdd: roomAdd, roomSheet: roomSheet,
+    updateRoomFab: updateRoomFab, roomStart: roomStart };
 
   /* =========================================================
    * 启动
@@ -13104,6 +13337,8 @@
     try { S.studentMode = new URLSearchParams(location.search).get('dcalc') === '1'; } catch (e) {}
     const initial = (location.hash || '').replace(/^#\/?/, '');
     await navigate(PAGES[initial] ? initial : 'home', {}, true);
+    /* v1.56.0：教室消息球（手机 ⇄ 教室桌面），独立于题库同步 */
+    try { roomStart(); } catch (e) { console.error('roomStart', e); }
 
     // 任何写库动作（入库/编辑/删除/导入）都在 2.5 秒后自动上传文字快照
     try { Store.onChange(function () { scheduleSyncPush(); }); } catch (e) {}
