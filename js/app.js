@@ -44,7 +44,7 @@
     review: null,
     dcExpand: false,                 // 每日计算设置：是否展开（设置过之后默认折叠）
     kb: { open: false, target: null, more: false, upper: true },  // 数学键盘状态
-    room: { msgs: [], open: false, err: '' }   // v1.56.0 教室消息：本地缓存 / 弹层开关 / 上次错误
+    room: { msgs: [], open: false, err: '', view: 'main', recordLimit: 3, replyingTo: '', replyDraft: '', desktop: false, gdel: [] }   // v1.56/57 教室消息
   };
 
   (function loadDefaults() {
@@ -4724,7 +4724,12 @@
   const ROOM_CLOUD_KEY = 'tiku.room.tag';
   const ROOM_LOCAL_KEY = 'tiku.room.msgs';
   const ROOM_SEEN_KEY = 'tiku.room.seen';
+  const ROOM_LDEL_KEY = 'tiku.room.ldel';     // 本机删除的消息 id
+  const ROOM_GDEL_KEY = 'tiku.room.gdel';     // 教师「同步删除」的消息 id（两端都删）
+  const ROOM_DESKTOP_KEY = 'tiku.room.desktop'; // 本机作为教室桌面（普通页也显示 ✉ 球）
   const ROOM_MAX = 200;
+  const ROOM_POLL_MS = 2500;                 // v1.57.0：拉取间隔 6 秒 → 2.5 秒
+  const ROOM_RECORD_PAGE = 3;                // 消息记录一次只显示 3 条
 
   function roomLoad() {
     try {
@@ -4738,6 +4743,15 @@
     S.room.msgs = a;
     updateRoomFab();
     return a;
+  }
+  function roomLDel() {
+    try { const a = JSON.parse(localStorage.getItem(ROOM_LDEL_KEY) || '[]'); return Array.isArray(a) ? a : []; } catch (e) { return []; }
+  }
+  function roomGDel() { return S.room.gdel || []; }
+  function roomSetGDel(list) {
+    const a = (list || []).slice(-ROOM_MAX);
+    S.room.gdel = a;
+    try { localStorage.setItem(ROOM_GDEL_KEY, JSON.stringify(a)); } catch (e) {}
   }
   /** 合并两端消息：按 id 去重；确认/回复按 to+by+kind 去重（同一台学生设备只算一次） */
   function roomMerge(local, remote) {
@@ -4757,18 +4771,63 @@
     out.sort(function (a, b) { return (a.at || 0) - (b.at || 0); });
     return out.slice(-ROOM_MAX);
   }
-  /** 教室球上的数字：老师发出、还没有任何学生「确认收到 / 回复」的消息 */
-  function roomPending(msgs) {
-    const list = msgs || S.room.msgs || [];
+  /** 删除墓碑合并：按 id 取最新的 at（本机删 / 教师同步删 互不覆盖） */
+  function roomMergeDels(local, remote) {
+    const m = {};
+    ([]).concat(local || [], remote || []).forEach(function (d) {
+      if (!d || !d.id) return;
+      m[d.id] = { id: d.id, at: Math.max(m[d.id] ? (m[d.id].at || 0) : 0, d.at || 0) };
+    });
+    return Object.keys(m).map(function (k) { return m[k]; }).sort(function (a, b) { return a.at - b.at; }).slice(-ROOM_MAX);
+  }
+  /** 本机可见消息：滤掉本机删除 + 教师同步删除的 */
+  function roomVisible(msgs) {
+    const ld = {}, gd = {};
+    roomLDel().forEach(function (id) { ld[id] = 1; });
+    roomGDel().forEach(function (d) { gd[d.id] = 1; });
+    return (msgs || []).filter(function (m) { return m && m.id && !ld[m.id] && !gd[m.id]; });
+  }
+  /** v1.57.0：已确认的消息只留当天；过天自动从云端清掉（未确认的一直留） */
+  function roomPrune(list, now) {
+    const L = list || [], t = now || Date.now();
+    const day = function (x) { const d = new Date(x || 0); return d.getFullYear() + '-' + (d.getMonth() + 1) + '-' + d.getDate(); };
     const done = {};
+    L.forEach(function (m) { if (m && (m.kind === 'ack' || m.kind === 'reply') && m.to) done[m.to] = 1; });
+    const old = {};
+    L.forEach(function (m) {
+      if (m && m.role === 'teacher' && m.kind === 'text' && done[m.id] && day(m.at) !== day(t)) old[m.id] = 1;
+    });
+    const out = L.filter(function (m) { return m && !old[m.id] && !(m.to && old[m.to]); });
+    return { list: out, changed: out.length !== L.length };
+  }
+  /** v1.57.0：到点的定时消息自动转正 */
+  function roomDue(list, now) {
+    const t = now || Date.now();
+    let changed = false;
+    const out = (list || []).map(function (m) {
+      if (m && m.scheduled && m.sendAt && m.sendAt <= t) {
+        changed = true;
+        const n = Object.assign({}, m, { scheduled: false, at: m.sendAt });
+        delete n.sendAt;
+        return n;
+      }
+      return m;
+    });
+    return { list: out, changed: changed };
+  }
+  /** 教室球上的数字：老师发出、未确认、且定时已到（或未定时）的消息 */
+  function roomPending(msgs) {
+    const list = roomVisible(msgs || S.room.msgs || []);
+    const done = {}, now = Date.now();
     list.forEach(function (m) { if (m && (m.kind === 'ack' || m.kind === 'reply') && m.to) done[m.to] = 1; });
     return list.filter(function (m) {
-      return m && m.role === 'teacher' && m.kind === 'text' && !done[m.id];
+      return m && m.role === 'teacher' && m.kind === 'text' && !done[m.id] &&
+        !(m.scheduled && m.sendAt > now);
     }).length;
   }
   /** 手机上的数字：学生反馈（确认/回复）里，上次打开之后新到的 */
   function roomFeedbackNew(msgs) {
-    const list = msgs || S.room.msgs || [];
+    const list = roomVisible(msgs || S.room.msgs || []);
     let seen = 0;
     try { seen = Number(localStorage.getItem(ROOM_SEEN_KEY)) || 0; } catch (e) {}
     return list.filter(function (m) {
@@ -4779,31 +4838,49 @@
     try { localStorage.setItem(ROOM_SEEN_KEY, String(Date.now())); } catch (e) {}
     updateRoomFab();
   }
+  function roomIsStudent() { return !!(S.studentMode || S.room.desktop); }
   function roomMine() {
     let did = '', name = '';
     try { did = window.CloudSync.deviceId(); name = window.CloudSync.deviceName(); } catch (e) {}
-    return { did: did || 'local', name: name || (S.studentMode ? '教室' : '手机') };
+    return { did: did || 'local', name: name || (roomIsStudent() ? '教室' : '手机') };
   }
-  function roomNew(kind, text, to) {
+  function roomNew(kind, text, to, extra) {
     const me = roomMine();
-    return {
+    return Object.assign({
       id: 'm' + Date.now().toString(36) + Math.random().toString(36).slice(2, 6),
-      role: S.studentMode ? 'student' : 'teacher',
+      role: roomIsStudent() ? 'student' : 'teacher',
       kind: kind, text: String(text || '').slice(0, 500), to: to || '',
       at: Date.now(), by: me.name, did: me.did
-    };
+    }, extra || {});
   }
-  /** 从云端行拉消息并合到本地；有新消息时刷新悬浮球 / 打开着的消息弹层 */
+  /** 删除：local=只删本机；sync=教师同步删（两端都删，写云端墓碑） */
+  function roomDel(id, sync) {
+    if (!id) return;
+    const ld = roomLDel();
+    if (ld.indexOf(id) < 0) ld.push(id);
+    try { localStorage.setItem(ROOM_LDEL_KEY, JSON.stringify(ld.slice(-ROOM_MAX))); } catch (e) {}
+    if (sync) { roomSetGDel(roomMergeDels(roomGDel(), [{ id: id, at: Date.now() }])); scheduleRoomPush(); }
+    roomSave((S.room.msgs || []).filter(function (m) { return m.id !== id; }));
+    roomSheet();
+    UI.toast(sync ? '已删除，学生端的这条记录也会同步删掉' : '已从本机删除这条记录');
+  }
+  /** 从云端行拉消息并合到本地；过天的已确认消息自动清掉 */
   async function roomPull(silent) {
     if (!window.CloudSync || !window.CloudSync.pullOne) return 0;
     let doc;
     try { doc = await window.CloudSync.pullOne(ROOM_CLOUD_KEY); } catch (e) { return 0; }
-    const incoming = (doc && doc.payload && Array.isArray(doc.payload.msgs)) ? doc.payload.msgs : [];
+    const p = doc && doc.payload;
+    const incoming = (p && Array.isArray(p.msgs)) ? p.msgs : [];
     const old = roomLoad();
-    const merged = roomMerge(old, incoming);
-    if (JSON.stringify(old) !== JSON.stringify(merged)) {
+    let merged = roomMerge(old, incoming);
+    const pr = roomPrune(merged, Date.now());
+    const du = roomDue(pr.list, Date.now());
+    merged = du.list;
+    roomSetGDel(roomMergeDels(roomGDel(), (p && Array.isArray(p.gdel)) ? p.gdel : []));
+    if (JSON.stringify(old) !== JSON.stringify(merged) || pr.changed || du.changed) {
       roomSave(merged);
-      if (S.room.open && sheetRoot.classList.contains('show')) roomSheet();
+      if (pr.changed || du.changed) scheduleRoomPush();   // 把清理结果写回云端
+      if (S.room.open && sheetRoot.classList.contains('show') && !document.getElementById('dlgInput') && !document.getElementById('roomText') && !document.getElementById('roomAt')) roomSheet();
       if (!silent) UI.toast('收到 ' + Math.max(0, merged.length - old.length) + ' 条新消息');
     }
     return merged.length - old.length;
@@ -4813,11 +4890,15 @@
     if (!window.CloudSync || !window.CloudSync.pushAs || !syncReady()) return false;
     try {
       const doc = await window.CloudSync.pullOne(ROOM_CLOUD_KEY);
-      const remote = (doc && doc.payload && Array.isArray(doc.payload.msgs)) ? doc.payload.msgs : [];
-      const merged = roomMerge(roomLoad(), remote);
+      const p = doc && doc.payload;
+      const remote = (p && Array.isArray(p.msgs)) ? p.msgs : [];
+      let merged = roomMerge(roomLoad(), remote);
+      const pr = roomPrune(merged, Date.now());
+      merged = roomDue(pr.list, Date.now()).list;
+      roomSetGDel(roomMergeDels(roomGDel(), (p && Array.isArray(p.gdel)) ? p.gdel : []));
       roomSave(merged);
       await window.CloudSync.pushAs(ROOM_CLOUD_KEY, {
-        app: 'tiku-room-v1', msgs: merged, stamp: Date.now(), from: roomMine().name
+        app: 'tiku-room-v2', msgs: merged, gdel: roomGDel(), stamp: Date.now(), from: roomMine().name
       });
       S.room.err = '';
       return true;
@@ -4836,7 +4917,7 @@
     clearTimeout(roomPushTimer);
     roomPushTimer = setTimeout(function () { roomPush(); }, 700);
   }
-  /** 悬浮球：学生页显示待确认的消息数；老师页显示学生新反馈数（无则仍显示球，可点开发消息） */
+  /** 悬浮球：教室（投屏页或设为教室桌面）显示 ✉ + 待确认数；老师手机显示 📢 + 新反馈数 */
   function updateRoomFab() {
     let el = document.getElementById('roomFab');
     if (!el) {
@@ -4847,63 +4928,116 @@
       el.setAttribute('aria-label', '教室消息');
       (document.body || document.documentElement).appendChild(el);
     }
-    const n = S.studentMode ? roomPending() : roomFeedbackNew();
-    el.innerHTML = '<span class="rf-ico">' + (S.studentMode ? '✉' : '📢') + '</span>' +
+    const stu = roomIsStudent(), n = stu ? roomPending() : roomFeedbackNew();
+    el.innerHTML = '<span class="rf-ico">' + (stu ? '✉' : '📢') + '</span>' +
       (n ? '<span class="rf-badge">' + (n > 99 ? '99+' : n) + '</span>' : '');
-    el.title = S.studentMode ? ('教室消息 · ' + n + ' 条待确认') : ('给教室发消息' + (n ? ' · ' + n + ' 条新反馈' : ''));
+    el.title = stu ? ('教室消息 · ' + n + ' 条待确认') : ('给教室发消息' + (n ? ' · ' + n + ' 条新反馈' : ''));
     el.style.display = '';
   }
-  function roomFeedbackRows() {
-    const msgs = S.room.msgs || [];
+  function roomFeedbackRows(msgs) {
     const byTo = {};
-    msgs.forEach(function (m) {
+    (msgs || S.room.msgs || []).forEach(function (m) {
       if (m && (m.kind === 'ack' || m.kind === 'reply') && m.to) (byTo[m.to] = byTo[m.to] || []).push(m);
     });
     return byTo;
   }
+  /** v1.57.0：学生页默认只列未确认（含正在回复的）；确认过的收进「消息记录」，一次 3 条 */
   function roomSheet() {
-    const msgs = (S.room.msgs || []).slice();
-    const teacherMsgs = msgs.filter(function (m) { return m.kind === 'text'; });
-    const feedback = roomFeedbackRows();
-    const stu = !!S.studentMode;
+    const stu = roomIsStudent();
+    const view = S.room.view || 'main';
+    const showRec = view === 'records';
+    const all = roomVisible(S.room.msgs || []);
+    const feedback = roomFeedbackRows(all);
+    const isDone = function (id) { return !!(feedback[id] && feedback[id].length); };
+    const teacherTexts = all.filter(function (m) { return m && m.role === 'teacher' && m.kind === 'text'; });
+    const now = Date.now();
+    const scheduled = teacherTexts.filter(function (m) { return m.scheduled && m.sendAt && m.sendAt > now; });
+    // 未到点的定时消息只在「待发送」区出现一次；到点后 roomDue 转正，才进正常消息列表
+    const availTexts = teacherTexts.filter(function (m) { return !(m.scheduled && m.sendAt && m.sendAt > now); });
+    const recList = availTexts.filter(function (m) { return isDone(m.id); }).slice().reverse();
+    const mainList = stu
+      ? availTexts.filter(function (m) { return !isDone(m.id) || S.room.replyingTo === m.id; }).slice().reverse()
+      : availTexts.slice().reverse();
+    const limit = S.room.recordLimit || ROOM_RECORD_PAGE;
+    const list = showRec ? recList.slice(0, limit) : mainList;
+
+    const card = function (m) {
+      const fb = (feedback[m.id] || []).map(function (f) {
+        return '<div class="rf-fb">' + esc(f.by || '学生') + ' · ' + (f.kind === 'ack' ? '✓ 已确认收到' : '↩ 回复：' + esc(f.text)) +
+          ' <span class="muted" style="font-size:11px">' + new Date(f.at || 0).toLocaleTimeString('zh-CN', { hour: '2-digit', minute: '2-digit' }) + '</span></div>';
+      }).join('');
+      const done = isDone(m.id);
+      const sched = m.scheduled && m.sendAt && m.sendAt > now;
+      // 未确认卡：把原「待确认」标签换成「确认收到」+「回复」；消息记录里不再出现这两个按钮
+      const ops = (stu && !showRec && !done && !sched)
+        ? '<span class="rf-ops"><button class="btn soft sm" data-act="room:ack" data-id="' + m.id + '">✓ 确认收到</button>' +
+          '<button class="btn ghost sm" data-act="room:reply" data-id="' + m.id + '">✎ 回复</button></span>'
+        : '';
+      const replyBox = (stu && !showRec && S.room.replyingTo === m.id)
+        ? '<div class="rf-reply mt8"><textarea class="textarea" id="roomReplyText" rows="2" placeholder="回复老师…">' + esc(S.room.replyDraft || '') + '</textarea>' +
+          '<div class="row mt8" style="gap:8px"><button class="btn ghost grow" data-act="room:replyCancel">取消</button>' +
+          '<button class="btn primary grow" data-act="room:replySend" data-id="' + m.id + '">发送回复</button></div></div>'
+        : '';
+      return '<div class="rf-msg' + (done ? ' done' : '') + '">' +
+        '<div class="rf-when">' + new Date(m.at || 0).toLocaleString('zh-CN', { month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit' }) +
+          ' · ' + esc(m.by || (m.role === 'teacher' ? '老师' : '学生')) +
+          (sched ? ' <span class="chip warn">⏰ 定时 ' + new Date(m.sendAt).toLocaleString('zh-CN', { month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit' }) + '</span>' : '') +
+          (done ? ' <span class="chip ok">已确认</span>' : '') + ops + '</div>' +
+        '<div class="rf-text">' + esc(m.text) + '</div>' + replyBox + fb +
+        '<div class="row mt8" style="gap:8px;justify-content:flex-end">' +
+          (sched ? '<button class="small" data-act="room:schedCancel" data-id="' + m.id + '">✕ 取消定时</button>' : '') +
+          '<button class="small del" data-act="room:del" data-id="' + m.id + '">🗑 删除</button>' +
+          (!stu ? '<button class="small" data-act="room:delSync" data-id="' + m.id + '">⇩ 同步删除（学生端也删）</button>' : '') +
+        '</div></div>';
+    };
+
     const body =
       (stu
-        ? '<p class="muted" style="margin-bottom:10px">老师发来的消息，看完请点「确认收到」；有话要说就点「回复」。</p>'
+        ? (showRec ? '<p class="muted" style="margin-bottom:10px">已确认的消息只留当天，过天自动从云端清掉。点「返回消息」看待确认的。</p>'
+                   : '<p class="muted" style="margin-bottom:10px">老师发来的消息：点「确认收到」或「回复」；确认过的会收进「消息记录」。</p>')
         : '<p class="muted" style="margin-bottom:8px">发给教室的消息，学生会点「确认收到」或回复，反馈会显示在这里。</p>' +
-          '<div class="field"><label>消息内容</label><textarea class="textarea" id="roomText" rows="3" placeholder="如：下课留 three 分钟讲第 3 题"> </textarea></div>' +
-          '<button class="btn primary block" data-act="room:send">发送 → 教室</button>') +
-      '<div class="sec-title" style="margin-top:12px">消息记录（' + teacherMsgs.length + '）</div>' +
-      (teacherMsgs.length ? teacherMsgs.slice().reverse().map(function (m) {
-        const fb = (feedback[m.id] || []).map(function (f) {
-          return '<div class="rf-fb">' + esc(f.by || '学生') + ' · ' + (f.kind === 'ack' ? '✓ 已确认收到' : '↩ 回复：' + esc(f.text)) +
-            ' <span class="muted" style="font-size:11px">' + new Date(f.at || 0).toLocaleTimeString('zh-CN', { hour: '2-digit', minute: '2-digit' }) + '</span></div>';
-        }).join('');
-        return '<div class="rf-msg' + (fb ? ' done' : '') + '">' +
-          '<div class="rf-when">' + new Date(m.at || 0).toLocaleString('zh-CN', { month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit' }) +
-            ' · ' + esc(m.by || (m.role === 'teacher' ? '老师' : '学生')) + (fb ? ' <span class="chip ok">已处理</span>' : (stu ? ' <span class="chip warn">待确认</span>' : '')) + '</div>' +
-          '<div class="rf-text">' + esc(m.text) + '</div>' + fb +
-          (stu ? '<div class="row mt8" style="gap:8px"><button class="btn soft grow" data-act="room:ack" data-id="' + m.id + '">✓ 确认收到</button>' +
-            '<button class="btn ghost grow" data-act="room:reply" data-id="' + m.id + '">✎ 回复</button></div>' : '') +
-          '</div>';
-      }).join('') : '<div class="empty small" style="padding:16px">' + (stu ? '老师还没有发消息' : '还没发过消息，在上面输入后点发送') + '</div>') +
-      '<button class="btn ghost block mt12" data-act="room:refresh">↻ 刷新消息</button>' +
+          '<div class="field"><label>消息内容</label><textarea class="textarea" id="roomText" rows="3" placeholder="如：下课留 3 分钟讲第 3 题"> </textarea></div>' +
+          '<button class="btn primary block" data-act="room:send">发送 → 教室</button>' +
+          '<button class="btn soft block mt8" data-act="room:schedOpen">⏰ 定时消息（选时间发送）</button>' +
+          (scheduled.length ? '<div class="sec-title mt12">待发送（' + scheduled.length + '）</div>' + scheduled.map(card).join('') : '')) +
+      '<div class="sec-title" style="margin-top:12px">' + (showRec ? '消息记录（' + recList.length + '）' : (stu ? '待确认消息（' + mainList.length + '）' : '消息（' + mainList.length + '）')) + '</div>' +
+      (list.length ? list.map(card).join('') : '<div class="empty small" style="padding:16px">' +
+        (showRec ? '还没有已确认的记录' : (stu ? '没有待确认的消息' : '还没发过消息，在上面输入后点发送')) + '</div>') +
+      (showRec && recList.length > list.length
+        ? '<button class="btn ghost block mt8" data-act="room:more">▼ 更多消息记录（还有 ' + (recList.length - list.length) + ' 条）</button>' : '') +
+      '<div class="row mt12" style="gap:8px">' +
+        '<button class="btn ghost grow" data-act="room:refresh">↻ 刷新消息</button>' +
+        '<button class="btn soft grow" data-act="room:view">' + (showRec ? '← 返回消息' : '📜 消息记录') + '</button>' +
+      '</div>' +
       (S.room.err ? '<p class="small" style="color:var(--warn);margin-top:8px">上次上传失败：' + esc(S.room.err) + '</p>' : '');
     UI.sheet({
       title: stu ? '教室消息（' + roomPending() + ' 条待确认）' : '给教室发消息',
       body: body,
-      onMount: function () { if (!stu) roomMarkSeen(); else setTimeout(roomMarkSeen, 1200); }
+      onMount: function () {
+        if (!stu) roomMarkSeen();
+        else if (S.room.replyingTo) { const t = document.getElementById('roomReplyText'); if (t) t.focus(); }
+        else setTimeout(roomMarkSeen, 1200);
+      }
     });
     S.room.open = true;
   }
   function roomStart() {
-    S.room.msgs = roomLoad();
+    try {
+      S.room.desktop = localStorage.getItem(ROOM_DESKTOP_KEY) === '1' ||
+        new URLSearchParams(location.search).get('room') === '1';
+    } catch (e) {}
+    if (new URLSearchParams(location.search).get('room') === '1') {
+      try { localStorage.setItem(ROOM_DESKTOP_KEY, '1'); } catch (e) {}
+    }
+    try { const a = JSON.parse(localStorage.getItem(ROOM_GDEL_KEY) || '[]'); S.room.gdel = Array.isArray(a) ? a : []; } catch (e) { S.room.gdel = []; }
+    const pr = roomPrune(roomLoad(), Date.now());
+    S.room.msgs = roomDue(pr.list, Date.now()).list;
+    if (pr.changed) roomSave(S.room.msgs);
     updateRoomFab();
     if (!window.CloudSync || !syncReady()) return;
     roomPull(true);
-    // 消息要近实时：页面可见时每 6 秒拉一次（题库同步仍保持 60 秒，互不干扰）
-    setInterval(function () {
-      if (!document.hidden) roomPull(true);
-    }, 6000);
+    // v1.57.0：页面可见时每 2.5 秒拉一次（题库同步仍 60 秒，互不干扰）
+    setInterval(function () { if (!document.hidden) roomPull(true); }, ROOM_POLL_MS);
     document.addEventListener('visibilitychange', function () {
       if (!document.hidden) { roomPull(true); updateRoomFab(); }
     });
@@ -7177,6 +7311,17 @@
             '<button class="btn soft" data-act="sync:rename" style="white-space:nowrap">改名</button>' +
           '</div>' +
           '<p class="muted mt8">保存题库后自动把题目文字（含考点、答案、删除记录）写到云端，另一台设备打开就自动并过来；配图体积太大不上云——要看图时，回原来那台设备点「导出数据」，在这台「导入 JSON」把图带过来。</p>' +
+        '</section>' +
+        '<section class="card">' +
+          '<div class="card-h"><h3>教室桌面消息球</h3></div>' +
+          '<div class="row between" style="margin-bottom:8px">' +
+            '<span class="small" style="font-weight:600">把这台电脑当教室桌面（普通页也显示 ✉ 球）</span>' +
+            '<label class="switch"><input type="checkbox" id="roomDesktop"' + (S.room.desktop ? ' checked' : '') +
+              ' data-change="room:desktop"></label></div>' +
+          '<p class="muted" style="margin-bottom:8px">开启后，不用进投屏页，任何页面右下角都有橙红 ✉ 球，学生点开看消息、确认或回复。收到学生反馈时手机上的 📢 球会亮数字。</p>' +
+          '<button class="btn ghost block" data-act="room:open">✉ 打开消息球</button>' +
+          '<button class="btn ghost block mt8" data-act="room:autostart">🚀 生成开机自启动脚本</button>' +
+          '<p class="muted mt8">开机自启：点上面按钮下载 .vbs 脚本 → Win+R 输入 <b>shell:startup</b> 回车 → 把脚本放进去，以后开机自动打开消息球（需装 Chrome / Edge）。</p>' +
         '</section>' +
         '<section class="card">' +
           '<div class="card-h"><h3>数据码同步（不用连同一 Wi-Fi）</h3></div>' +
@@ -12717,15 +12862,79 @@
     },
     'room:ack': async function (d) {
       roomAdd(roomNew('ack', '', d.id));
+      if (S.room.replyingTo === d.id) { S.room.replyingTo = ''; S.room.replyDraft = ''; }
       roomSheet();
       UI.toast('已确认收到，反馈已发到老师手机');
     },
-    'room:reply': async function (d) {
-      const v = await UI.prompt({ title: '回复老师', rows: 4, placeholder: '写回复内容…' });
-      if (!v || !v.trim()) return;
-      roomAdd(roomNew('reply', v.trim(), d.id));
+    'room:reply': function (d) {
+      S.room.replyingTo = d.id;
+      const m = (S.room.msgs || []).find(function (x) { return x && x.id === d.id; });
+      S.room.replyDraft = '';
+      roomSheet();
+    },
+    'room:replyCancel': function () {
+      const t = document.getElementById('roomReplyText');
+      if (t) S.room.replyDraft = t.value;
+      S.room.replyingTo = '';
+      roomSheet();
+    },
+    'room:replySend': function (d) {
+      const t = document.getElementById('roomReplyText');
+      const v = ((t && t.value) || '').trim();
+      if (!v) { UI.toast('先写点回复内容'); return; }
+      roomAdd(roomNew('reply', v, d.id));
+      S.room.replyingTo = ''; S.room.replyDraft = '';
       roomSheet();
       UI.toast('回复已发出，老师手机上能看到');
+    },
+    'room:view': function () {
+      S.room.view = (S.room.view === 'records') ? 'main' : 'records';
+      S.room.recordLimit = ROOM_RECORD_PAGE;
+      roomSheet();
+    },
+    'room:more': function () { S.room.recordLimit = (S.room.recordLimit || 3) + ROOM_RECORD_PAGE; roomSheet(); },
+    'room:del': function (d) { roomDel(d.id, false); },
+    'room:delSync': function (d) { roomDel(d.id, true); },
+    'room:schedCancel': function (d) { roomDel(d.id, false); },
+    'room:schedOpen': function () {
+      const t = Date.now() + 30 * 60 * 1000;
+      const d = new Date(t);
+      const iso = d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0') + '-' + String(d.getDate()).padStart(2, '0') +
+        'T' + String(d.getHours()).padStart(2, '0') + ':' + String(d.getMinutes()).padStart(2, '0');
+      UI.sheet({
+        title: '定时消息',
+        body: '<p class="muted" style="margin-bottom:10px">写好内容和发送时间，到点自动发到教室；未到点学生看不到，也不计未读。</p>' +
+          '<div class="field"><label>消息内容</label><textarea class="textarea" id="roomSchedText" rows="3" placeholder="如：2 点整开始讲评"></textarea></div>' +
+          '<div class="field mt8"><label>发送时间</label><input class="input" type="datetime-local" id="roomAt" value="' + iso + '"></div>' +
+          '<div class="row mt12" style="gap:8px"><button class="btn ghost grow" data-act="room:schedCancelForm">取消</button>' +
+          '<button class="btn primary grow" data-act="room:schedSave">⏰ 设定发送</button></div>'
+      });
+    },
+    'room:schedCancelForm': function () { roomSheet(); },
+    'room:schedSave': function () {
+      const text = ((document.getElementById('roomSchedText') || {}).value || '').trim();
+      const at = ((document.getElementById('roomAt') || {}).value || '');
+      if (!text) { UI.toast('先写消息内容'); return; }
+      const ts = Date.parse(at);
+      if (!ts || ts <= Date.now()) { UI.toast('时间要选在现在之后'); return; }
+      roomAdd(roomNew('text', text, '', { scheduled: true, sendAt: ts }));
+      roomSheet();
+      UI.toast('已设定：' + new Date(ts).toLocaleString('zh-CN', { month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit' }) + ' 自动发送');
+    },
+    'room:autostart': async function () {
+      let b;
+      try { b = await UI.confirm('教室电脑开机自动打开消息球：\n\n1) 点确定下载一个启动脚本；\n2) 按 Win+R 输入 shell:startup 回车；\n3) 把脚本放进去。\n\n以后开机就会自动打开「教室桌面」消息球（用 Chrome / Edge 打开）。'); } catch (e) { return; }
+      if (!b) return;
+      const url = location.origin + location.pathname + '?room=1';
+      const vbs = 'Set ws = CreateObject("WScript.Shell")\r\n' +
+        'ws.Run "cmd /c start chrome --app=' + url + '", 0, False\r\n';
+      const blob = new Blob(['\uFEFF' + vbs], { type: 'text/plain;charset=utf-8' });
+      const a = document.createElement('a');
+      a.href = URL.createObjectURL(blob);
+      a.download = '教室消息球-开机自启.vbs';
+      document.body.appendChild(a); a.click();
+      setTimeout(function () { URL.revokeObjectURL(a.href); a.remove(); }, 1000);
+      UI.toast('脚本已下载：放进 shell:startup 文件夹即可开机自启', 4200);
     },
     'room:refresh': async function () {
       if (!syncReady()) { UI.toast('要用 WorkBuddy 线上链接才能收发云端消息', 3200); return; }
@@ -13122,6 +13331,11 @@
       if (!el.checked) scheduleSyncPush(600);
       UI.toast(el.checked ? '已关闭云同步，不再读写云数据库（改用下方手动同步）' : '已开启云同步', 3000);
       render();
+    } else if (key === 'room:desktop') {
+      S.room.desktop = el.checked;
+      try { if (el.checked) localStorage.setItem('tiku.room.desktop', '1'); else localStorage.removeItem('tiku.room.desktop'); } catch (e) {}
+      updateRoomFab();
+      UI.toast(el.checked ? '已设为教室桌面：任何页面右下角都有 ✉ 球' : '已取消教室桌面：恢复老师手机端 📢 球');
     }
   });
 
@@ -13294,8 +13508,10 @@
     fileFingerprint: fileFingerprint, textFingerprint: textFingerprint,
     findImport: findImport, noteImport: noteImport, saveQSolution: saveQSolution,
     /* v1.56.0 教室消息 */
-    ROOM_CLOUD_KEY: ROOM_CLOUD_KEY, roomLoad: roomLoad, roomSave: roomSave, roomMerge: roomMerge,
-    roomPending: roomPending, roomFeedbackNew: roomFeedbackNew, roomNew: roomNew,
+    ROOM_CLOUD_KEY: ROOM_CLOUD_KEY, ROOM_LDEL_KEY: ROOM_LDEL_KEY, ROOM_GDEL_KEY: ROOM_GDEL_KEY, ROOM_POLL_MS: ROOM_POLL_MS,
+    roomLoad: roomLoad, roomSave: roomSave, roomMerge: roomMerge, roomMergeDels: roomMergeDels,
+    roomVisible: roomVisible, roomPrune: roomPrune, roomDue: roomDue, roomDel: roomDel,
+    roomPending: roomPending, roomFeedbackNew: roomFeedbackNew, roomNew: roomNew, roomIsStudent: roomIsStudent,
     roomPull: roomPull, roomPush: roomPush, roomAdd: roomAdd, roomSheet: roomSheet,
     updateRoomFab: updateRoomFab, roomStart: roomStart };
 

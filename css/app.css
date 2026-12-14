@@ -1195,3 +1195,8 @@ body[data-tab="off"] .room-fab .rf-ico { font-size: 27px; }
 .rf-text { font-size: 14.5px; line-height: 1.6; white-space: pre-wrap; word-break: break-word; }
 .rf-fb { margin-top: 7px; padding: 6px 9px; border-radius: 8px; background: rgba(46,158,91,.1); color: #1d7a48; font-size: 13px; }
 @media print { .room-fab { display: none !important; } }
+
+/* v1.57.0：消息卡上的确认/回复按钮组 + 内联回复框 */
+.rf-ops { display: inline-flex; gap: 6px; margin-left: 8px; vertical-align: middle; }
+.rf-ops .btn.sm { min-height: 30px; padding: 4px 10px; font-size: 12.5px; border-radius: 8px; }
+.rf-reply { border-top: 0.5px dashed var(--line); padding-top: 8px; }
