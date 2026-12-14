@@ -5048,6 +5048,51 @@
     });
   }
 
+  /** v1.58.0：希沃一体机免键盘自启脚本。
+   *  老办法要 Win+R → shell:startup → 手动拖文件，触屏一体机很难做。
+   *  现在下载后只要「点两下」：脚本自己复制进 Startup，并立刻打开消息球；
+   *  下次开机它从 Startup 运行，就直接开球（不再弹安装提示）。内容全 ASCII，避开 VBS 中文编码坑。 */
+  function roomAutostartVbs(url) {
+    const u = String(url || '').replace(/"/g, '""');
+    return [
+      'Set ws = CreateObject("WScript.Shell")',
+      'Set fso = CreateObject("Scripting.FileSystemObject")',
+      'url = "' + u + '"',
+      "' One tap install: copy itself to Startup, then open the ball. No keyboard needed.",
+      'Function Q(s)',
+      '  Q = """" & Replace(s, """", """""") & """"',
+      'End Function',
+      'startupDir = ws.ExpandEnvironmentStrings("%APPDATA%") & "\\Microsoft\\Windows\\Start Menu\\Programs\\Startup"',
+      'installed = startupDir & "\\tiku-room-auto.vbs"',
+      'If StrComp(WScript.ScriptFullName, installed, vbTextCompare) <> 0 Then',
+      '  On Error Resume Next',
+      '  fso.CopyFile WScript.ScriptFullName, installed, True',
+      '  n = Err.Number',
+      '  On Error GoTo 0',
+      '  If n = 0 Then',
+      '    MsgBox "Installed. The classroom ball will open at every login.", 64, "Classroom ball"',
+      '  Else',
+      '    MsgBox "Could not copy to Startup. Please allow this script to run.", 48, "Classroom ball"',
+      '  End If',
+      'End If',
+      'chrome = ""',
+      'edge = ""',
+      'On Error Resume Next',
+      'chrome = ws.RegRead("HKLM\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\App Paths\\chrome.exe\\")',
+      'If chrome = "" Then chrome = ws.RegRead("HKCU\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\App Paths\\chrome.exe\\")',
+      'edge = ws.RegRead("HKLM\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\App Paths\\msedge.exe\\")',
+      'If edge = "" Then edge = ws.RegRead("HKCU\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\App Paths\\msedge.exe\\")',
+      'On Error GoTo 0',
+      'If chrome <> "" Then',
+      '  ws.Run Q(chrome) & " --app=" & Q(url) & " --no-first-run", 1, False',
+      'ElseIf edge <> "" Then',
+      '  ws.Run Q(edge) & " --app=" & Q(url) & " --no-first-run", 1, False',
+      'Else',
+      '  ws.Run "rundll32.exe url.dll,FileProtocolHandler " & Q(url), 1, False',
+      'End If'
+    ].join('\r\n');
+  }
+
   /* v1.52.0：新设备首屏同步状态条。
      以前换新教室打开链接，页面先空 5~7 秒（云桥要现加载），老师以为「没同步上」；
      现在拉取期间明确挂条，成功/失败都有交代，失败直接给「立即重试 / 同步自检」按钮。 */
@@ -7325,8 +7370,9 @@
               ' data-change="room:desktop"></label></div>' +
           '<p class="muted" style="margin-bottom:8px">开启后，不用进投屏页，任何页面右下角都有橙红 ✉ 球，学生点开看消息、确认或回复。收到学生反馈时手机上的 📢 球会亮数字。</p>' +
           '<button class="btn ghost block" data-act="room:open">✉ 打开消息球</button>' +
-          '<button class="btn ghost block mt8" data-act="room:autostart">🚀 生成开机自启动脚本</button>' +
-          '<p class="muted mt8">开机自启：点上面按钮下载 .vbs 脚本 → Win+R 输入 <b>shell:startup</b> 回车 → 把脚本放进去，以后开机自动打开消息球（需装 Chrome / Edge）。</p>' +
+          '<button class="btn ghost block mt8" data-act="room:autostart">🚀 一键安装开机自启（希沃免键盘）</button>' +
+          '<button class="btn soft block mt8" data-act="room:copyStartup">📋 备用：复制启动文件夹地址</button>' +
+          '<p class="muted mt8">希沃一体机不用键盘：点「一键安装」下载 .vbs → 在下载列表里<b>点两下</b>它，脚本会<b>自己放进开机启动</b>并马上打开消息球；不用 Win+R，也不用找文件夹。若 Windows 提示「来自 Internet」，点「更多信息 → 仍要运行」；若学校禁用了脚本，点备用按钮复制地址，在文件资源管理器地址栏粘贴，把下载的文件放进去即可。</p>' +
         '</section>' +
         '<section class="card">' +
           '<div class="card-h"><h3>数据码同步（不用连同一 Wi-Fi）</h3></div>' +
@@ -12929,18 +12975,40 @@
     },
     'room:autostart': async function () {
       let b;
-      try { b = await UI.confirm('教室电脑开机自动打开消息球：\n\n1) 点确定下载一个启动脚本；\n2) 按 Win+R 输入 shell:startup 回车；\n3) 把脚本放进去。\n\n以后开机就会自动打开「教室桌面」消息球（用 Chrome / Edge 打开）。'); } catch (e) { return; }
+      try { b = await UI.confirm('希沃一体机免键盘安装：\n\n1) 点「确定」下载启动脚本；\n2) 在下载列表里点两下（双击）这个脚本；\n3) 它会自动把自己放进开机启动，并立刻打开消息球。\n\n不用 Win+R，也不用手动找文件夹。若 Windows 问「是否运行」，选「仍要运行」。'); } catch (e) { return; }
       if (!b) return;
       const url = location.origin + location.pathname + '?room=1';
-      const vbs = 'Set ws = CreateObject("WScript.Shell")\r\n' +
-        'ws.Run "cmd /c start chrome --app=' + url + '", 0, False\r\n';
-      const blob = new Blob(['\uFEFF' + vbs], { type: 'text/plain;charset=utf-8' });
+      const blob = new Blob([roomAutostartVbs(url)], { type: 'text/plain;charset=windows-1252' });
       const a = document.createElement('a');
       a.href = URL.createObjectURL(blob);
-      a.download = '教室消息球-开机自启.vbs';
+      a.download = '教室消息球-点两下自动安装.vbs';
       document.body.appendChild(a); a.click();
       setTimeout(function () { URL.revokeObjectURL(a.href); a.remove(); }, 1000);
-      UI.toast('脚本已下载：放进 shell:startup 文件夹即可开机自启', 4200);
+      UI.toast('脚本已下载：在下载列表点两下它，自动装好开机自启', 4500);
+    },
+    /* 备用：WSH 被学校策略禁用时，至少让用户不用 Win+R 也能找到启动文件夹 */
+    'room:copyStartup': async function () {
+      const text = 'shell:startup';
+      let done = false;
+      try {
+        if (navigator.clipboard && navigator.clipboard.writeText) {
+          await navigator.clipboard.writeText(text);
+          done = true;
+        }
+      } catch (e) {}
+      if (!done) {
+        const ta = document.createElement('textarea');
+        ta.value = text;
+        ta.style.position = 'fixed';
+        ta.style.opacity = '0';
+        document.body.appendChild(ta);
+        ta.select();
+        try { done = document.execCommand('copy'); } catch (e) {}
+        ta.remove();
+      }
+      UI.toast(done
+        ? '已复制 shell:startup：打开文件资源管理器，在地址栏粘贴即可，不用 Win+R'
+        : '复制失败：记下 shell:startup，在文件资源管理器地址栏输入', 4200);
     },
     'room:refresh': async function () {
       if (!syncReady()) { UI.toast('要用 WorkBuddy 线上链接才能收发云端消息', 3200); return; }
@@ -13519,7 +13587,7 @@
     roomVisible: roomVisible, roomPrune: roomPrune, roomDue: roomDue, roomDel: roomDel,
     roomPending: roomPending, roomFeedbackNew: roomFeedbackNew, roomNew: roomNew, roomIsStudent: roomIsStudent,
     roomPull: roomPull, roomPush: roomPush, roomAdd: roomAdd, roomSheet: roomSheet,
-    updateRoomFab: updateRoomFab, roomStart: roomStart };
+    updateRoomFab: updateRoomFab, roomStart: roomStart, roomAutostartVbs: roomAutostartVbs };
 
   /* =========================================================
    * 启动
