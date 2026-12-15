@@ -5062,19 +5062,15 @@
       'Function Q(s)',
       '  Q = """" & Replace(s, """", """""") & """"',
       'End Function',
-      'startupDir = ws.ExpandEnvironmentStrings("%APPDATA%") & "\\Microsoft\\Windows\\Start Menu\\Programs\\Startup"',
-      'installed = startupDir & "\\tiku-room-auto.vbs"',
-      'If StrComp(WScript.ScriptFullName, installed, vbTextCompare) <> 0 Then',
-      '  On Error Resume Next',
-      '  fso.CopyFile WScript.ScriptFullName, installed, True',
-      '  n = Err.Number',
-      '  On Error GoTo 0',
-      '  If n = 0 Then',
-      '    MsgBox "Installed. The classroom ball will open at every login.", 64, "Classroom ball"',
-      '  Else',
-      '    MsgBox "Could not copy to Startup. Please allow this script to run.", 48, "Classroom ball"',
-      '  End If',
-      'End If',
+      "' Return the first path that actually exists, else empty string.",
+      'Function FirstExisting(p1, p2, p3)',
+      '  FirstExisting = ""',
+      '  If fso.FileExists(p1) Then FirstExisting = p1 : Exit Function',
+      '  If fso.FileExists(p2) Then FirstExisting = p2 : Exit Function',
+      '  If fso.FileExists(p3) Then FirstExisting = p3 : Exit Function',
+      'End Function',
+      "' Locate a browser and OPEN THE BALL FIRST (before any modal MsgBox), so closing the dialog can never block it.",
+      "' Registry App Paths first, then real install paths (classroom PCs often lack the registry keys).",
       'chrome = ""',
       'edge = ""',
       'On Error Resume Next',
@@ -5083,12 +5079,29 @@
       'edge = ws.RegRead("HKLM\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\App Paths\\msedge.exe\\")',
       'If edge = "" Then edge = ws.RegRead("HKCU\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\App Paths\\msedge.exe\\")',
       'On Error GoTo 0',
+      "' If the registry value is stale/missing, probe the standard install folders.",
+      'If chrome = "" Then chrome = FirstExisting("C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe", "C:\\Program Files (x86)\\Google\\Chrome\\Application\\chrome.exe", ws.ExpandEnvironmentStrings("%LOCALAPPDATA%") & "\\Google\\Chrome\\Application\\chrome.exe")',
+      'If edge = "" Then edge = FirstExisting("C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe", "C:\\Program Files\\Microsoft\\Edge\\Application\\msedge.exe", ws.ExpandEnvironmentStrings("%LOCALAPPDATA%") & "\\Microsoft\\Edge\\Application\\msedge.exe")',
       'If chrome <> "" Then',
       '  ws.Run Q(chrome) & " --app=" & Q(url) & " --no-first-run", 1, False',
       'ElseIf edge <> "" Then',
       '  ws.Run Q(edge) & " --app=" & Q(url) & " --no-first-run", 1, False',
       'Else',
       '  ws.Run "rundll32.exe url.dll,FileProtocolHandler " & Q(url), 1, False',
+      'End If',
+      "' Now register the autostart copy and show the result message.",
+      'startupDir = ws.ExpandEnvironmentStrings("%APPDATA%") & "\\Microsoft\\Windows\\Start Menu\\Programs\\Startup"',
+      'installed = startupDir & "\\tiku-room-auto.vbs"',
+      'If StrComp(WScript.ScriptFullName, installed, vbTextCompare) <> 0 Then',
+      '  On Error Resume Next',
+      '  fso.CopyFile WScript.ScriptFullName, installed, True',
+      '  n = Err.Number',
+      '  On Error GoTo 0',
+      '  If n = 0 Then',
+      '    MsgBox "Installed. The classroom ball is opening now. It will also open at every login.", 64, "Classroom ball"',
+      '  Else',
+      '    MsgBox "Could not copy to Startup. The ball is still opening now.", 48, "Classroom ball"',
+      '  End If',
       'End If'
     ].join('\r\n');
   }
@@ -7372,7 +7385,7 @@
           '<button class="btn ghost block" data-act="room:open">✉ 打开消息球</button>' +
           '<button class="btn ghost block mt8" data-act="room:autostart">🚀 一键安装开机自启（希沃免键盘）</button>' +
           '<button class="btn soft block mt8" data-act="room:copyStartup">📋 备用：复制启动文件夹地址</button>' +
-          '<p class="muted mt8">希沃一体机不用键盘：点「一键安装」下载 .vbs → 在下载列表里<b>点两下</b>它，脚本会<b>自己放进开机启动</b>并马上打开消息球；不用 Win+R，也不用找文件夹。若 Windows 提示「来自 Internet」，点「更多信息 → 仍要运行」；若学校禁用了脚本，点备用按钮复制地址，在文件资源管理器地址栏粘贴，把下载的文件放进去即可。</p>' +
+          '<p class="muted mt8">希沃一体机不用键盘：点「一键安装」下载 .vbs → 在下载列表里<b>点两下</b>它，脚本会<b>先打开消息球，再把自已放进开机启动</b>，随后弹出的英文提示点「确定」关掉即可——<b>看到橙红色 ✉ 球就是成功了</b>，不用管那个提示。不用 Win+R，也不用找文件夹。若 Windows 提示「来自 Internet」，点「更多信息 → 仍要运行」；若点两下后一直没看到球，点上方「✉ 打开消息球」先看消息，再用备用按钮复制启动文件夹地址，在文件资源管理器地址栏粘贴，把下载的文件放进去即可。</p>' +
         '</section>' +
         '<section class="card">' +
           '<div class="card-h"><h3>数据码同步（不用连同一 Wi-Fi）</h3></div>' +
