@@ -4727,6 +4727,7 @@
   const ROOM_LDEL_KEY = 'tiku.room.ldel';     // 本机删除的消息 id
   const ROOM_GDEL_KEY = 'tiku.room.gdel';     // 教师「同步删除」的消息 id（两端都删）
   const ROOM_DESKTOP_KEY = 'tiku.room.desktop'; // 本机作为教室桌面（普通页也显示 ✉ 球）
+  const ROOM_DOCK_POS_KEY = 'tiku.room.dockPos'; // v1.60.0 桌面球窗口内小球的自定义位置 {x,y}
   const ROOM_MAX = 200;
   const ROOM_POLL_MS = 2500;                 // v1.57.0：拉取间隔 6 秒 → 2.5 秒
   const ROOM_RECORD_PAGE = 3;                // 消息记录一次只显示 3 条
@@ -4932,12 +4933,61 @@
       el.setAttribute('data-act', 'room:open');
       el.setAttribute('aria-label', '教室消息');
       (document.body || document.documentElement).appendChild(el);
+      if (S.room.dock) dockBindDrag(el);
     }
     const stu = roomIsStudent(), n = stu ? roomPending() : roomFeedbackNew();
     el.innerHTML = '<span class="rf-ico">' + (stu ? '✉' : '📢') + '</span>' +
       (n ? '<span class="rf-badge">' + (n > 99 ? '99+' : n) + '</span>' : '');
     el.title = stu ? ('教室消息 · ' + n + ' 条待确认') : ('给教室发消息' + (n ? ' · ' + n + ' 条新反馈' : ''));
+    // v1.60.0 桌面球：有消息才放大闪烁（视觉弹出），平时安静小圆点
+    if (S.room.dock) {
+      el.classList.toggle('has-msg', n > 0);
+      el.classList.toggle('dock-quiet', n === 0);
+    }
     el.style.display = '';
+  }
+  /** v1.60.0：dock 窗口内拖动小球，位置存本机，下次打开恢复。拖动不误触点击。 */
+  function dockBindDrag(el) {
+    let sx = 0, sy = 0, ox = 0, oy = 0, moved = false, dragging = false;
+    try {
+      const p = JSON.parse(localStorage.getItem(ROOM_DOCK_POS_KEY) || 'null');
+      if (p && typeof p.x === 'number' && typeof p.y === 'number') {
+        el.style.left = p.x + 'px'; el.style.top = p.y + 'px';
+        el.style.right = 'auto'; el.style.bottom = 'auto';
+      }
+    } catch (e) {}
+    el.addEventListener('pointerdown', function (e) {
+      if (e.button !== 0 && e.pointerType === 'mouse') return;
+      dragging = true; moved = false;
+      sx = e.clientX; sy = e.clientY;
+      const r = el.getBoundingClientRect(); ox = r.left; oy = r.top;
+      el.setPointerCapture && el.setPointerCapture(e.pointerId);
+      el.classList.add('dragging');
+    });
+    el.addEventListener('pointermove', function (e) {
+      if (!dragging) return;
+      const dx = e.clientX - sx, dy = e.clientY - sy;
+      if (Math.abs(dx) + Math.abs(dy) > 6) moved = true;
+      if (!moved) return;
+      const maxX = Math.max(0, window.innerWidth - el.offsetWidth);
+      const maxY = Math.max(0, window.innerHeight - el.offsetHeight);
+      const nx = Math.min(maxX, Math.max(0, ox + dx));
+      const ny = Math.min(maxY, Math.max(0, oy + dy));
+      el.style.left = nx + 'px'; el.style.top = ny + 'px';
+      el.style.right = 'auto'; el.style.bottom = 'auto';
+    });
+    function end() {
+      if (!dragging) return;
+      dragging = false; el.classList.remove('dragging');
+      if (moved) {
+        try { localStorage.setItem(ROOM_DOCK_POS_KEY, JSON.stringify({ x: parseFloat(el.style.left) || 0, y: parseFloat(el.style.top) || 0 })); } catch (e) {}
+        // 抑制拖动结束后的那一次 click，避免误开消息弹层
+        el.dataset.suppressClick = '1';
+        setTimeout(function () { delete el.dataset.suppressClick; }, 250);
+      }
+    }
+    el.addEventListener('pointerup', end);
+    el.addEventListener('pointercancel', end);
   }
   function roomFeedbackRows(msgs) {
     const byTo = {};
@@ -5027,11 +5077,18 @@
     S.room.open = true;
   }
   function roomStart() {
+    let dock = false;
+    try { dock = new URLSearchParams(location.search).get('dock') === '1'; } catch (e) {}
+    S.room.dock = dock;
+    if (dock) {
+      // 桌面球窗口：隐藏题库界面，只留小球；body 打标供 CSS 控制
+      try { document.body.setAttribute('data-dock', '1'); } catch (e) {}
+    }
     try {
       S.room.desktop = localStorage.getItem(ROOM_DESKTOP_KEY) === '1' ||
-        new URLSearchParams(location.search).get('room') === '1';
+        new URLSearchParams(location.search).get('room') === '1' || dock;
     } catch (e) {}
-    if (new URLSearchParams(location.search).get('room') === '1') {
+    if (new URLSearchParams(location.search).get('room') === '1' || dock) {
       try { localStorage.setItem(ROOM_DESKTOP_KEY, '1'); } catch (e) {}
     }
     try { const a = JSON.parse(localStorage.getItem(ROOM_GDEL_KEY) || '[]'); S.room.gdel = Array.isArray(a) ? a : []; } catch (e) { S.room.gdel = []; }
@@ -5082,10 +5139,12 @@
       "' If the registry value is stale/missing, probe the standard install folders.",
       'If chrome = "" Then chrome = FirstExisting("C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe", "C:\\Program Files (x86)\\Google\\Chrome\\Application\\chrome.exe", ws.ExpandEnvironmentStrings("%LOCALAPPDATA%") & "\\Google\\Chrome\\Application\\chrome.exe")',
       'If edge = "" Then edge = FirstExisting("C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe", "C:\\Program Files\\Microsoft\\Edge\\Application\\msedge.exe", ws.ExpandEnvironmentStrings("%LOCALAPPDATA%") & "\\Microsoft\\Edge\\Application\\msedge.exe")',
-      'If chrome <> "" Then',
-      '  ws.Run Q(chrome) & " --app=" & Q(url) & " --no-first-run", 1, False',
-      'ElseIf edge <> "" Then',
-      '  ws.Run Q(edge) & " --app=" & Q(url) & " --no-first-run", 1, False',
+      "' Edge is preferred (the classroom PC's default browser); Chrome is only a fallback. Small frameless app window = desktop ball.",
+      'winArgs = " --app=" & Q(url) & " --window-size=340,420 --window-position=40,40 --no-first-run"',
+      'If edge <> "" Then',
+      '  ws.Run Q(edge) & winArgs, 1, False',
+      'ElseIf chrome <> "" Then',
+      '  ws.Run Q(chrome) & winArgs, 1, False',
       'Else',
       '  ws.Run "rundll32.exe url.dll,FileProtocolHandler " & Q(url), 1, False',
       'End If',
@@ -7385,7 +7444,7 @@
           '<button class="btn ghost block" data-act="room:open">✉ 打开消息球</button>' +
           '<button class="btn ghost block mt8" data-act="room:autostart">🚀 一键安装开机自启（希沃免键盘）</button>' +
           '<button class="btn soft block mt8" data-act="room:copyStartup">📋 备用：复制启动文件夹地址</button>' +
-          '<p class="muted mt8">希沃一体机不用键盘：点「一键安装」下载 .vbs → 在下载列表里<b>点两下</b>它，脚本会<b>先打开消息球，再把自已放进开机启动</b>，随后弹出的英文提示点「确定」关掉即可——<b>看到橙红色 ✉ 球就是成功了</b>，不用管那个提示。不用 Win+R，也不用找文件夹。若 Windows 提示「来自 Internet」，点「更多信息 → 仍要运行」；若点两下后一直没看到球，点上方「✉ 打开消息球」先看消息，再用备用按钮复制启动文件夹地址，在文件资源管理器地址栏粘贴，把下载的文件放进去即可。</p>' +
+          '<p class="muted mt8">希沃一体机不用键盘：点「一键安装」下载 .vbs → 在下载列表里<b>点两下</b>它，脚本会<b>先打开桌面球窗口，再把自己放进开机启动</b>，随后弹出的英文提示点「确定」关掉即可。<b>桌面球是独立小窗口，可用手指拖动到屏幕任意位置</b>：平时是一个安静的小圆点，老师一发消息它就放大、闪红光、弹出数字——点它看消息、确认或回复。不用 Win+R，也不用找文件夹，会用你默认的 Edge，不会再跳出 Chrome。若 Windows 提示「来自 Internet」，点「更多信息 → 仍要运行」；若点两下后一直没看到球，点上方「✉ 打开消息球」先看消息，再用备用按钮复制启动文件夹地址，在文件资源管理器地址栏粘贴，把下载的文件放进去即可。</p>' +
         '</section>' +
         '<section class="card">' +
           '<div class="card-h"><h3>数据码同步（不用连同一 Wi-Fi）</h3></div>' +
@@ -12912,6 +12971,8 @@
     },
     /* ---- v1.56.0 教室消息：手机 ⇄ 教室桌面 ---- */
     'room:open': async function () {
+      const fab = document.getElementById('roomFab');
+      if (fab && fab.dataset.suppressClick) return; // 拖动小球后不误开弹层
       if (window.CloudSync && syncReady()) { await roomPull(true); }
       roomSheet();
     },
@@ -12988,9 +13049,9 @@
     },
     'room:autostart': async function () {
       let b;
-      try { b = await UI.confirm('希沃一体机免键盘安装：\n\n1) 点「确定」下载启动脚本；\n2) 在下载列表里点两下（双击）这个脚本；\n3) 它会自动把自己放进开机启动，并立刻打开消息球。\n\n不用 Win+R，也不用手动找文件夹。若 Windows 问「是否运行」，选「仍要运行」。'); } catch (e) { return; }
+      try { b = await UI.confirm('希沃一体机免键盘安装：\n\n1) 点「确定」下载启动脚本；\n2) 在下载列表里点两下（双击）这个脚本；\n3) 它会自动把自己放进开机启动，并用 Edge 打开一个桌面球小窗口（可用手指拖到任意位置，平时是小圆点，有消息才放大闪红光）。\n\n不用 Win+R，也不用手动找文件夹，不会再开 Chrome。若 Windows 问「是否运行」，选「仍要运行」。'); } catch (e) { return; }
       if (!b) return;
-      const url = location.origin + location.pathname + '?room=1';
+      const url = location.origin + location.pathname + '?room=1&dock=1';
       const blob = new Blob([roomAutostartVbs(url)], { type: 'text/plain;charset=windows-1252' });
       const a = document.createElement('a');
       a.href = URL.createObjectURL(blob);

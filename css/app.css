@@ -1196,6 +1196,45 @@ body[data-tab="off"] .room-fab .rf-ico { font-size: 27px; }
 .rf-fb { margin-top: 7px; padding: 6px 9px; border-radius: 8px; background: rgba(46,158,91,.1); color: #1d7a48; font-size: 13px; }
 @media print { .room-fab { display: none !important; } }
 
+/* ---------- v1.60.0 桌面消息球窗口（?room=1&dock=1，Edge 应用窗口） ---------- */
+/* 只留小球 + 消息弹层，隐藏题库所有界面 */
+body[data-dock="1"] { background: transparent; overflow: hidden; }
+body[data-dock="1"] .app { background: transparent; }
+body[data-dock="1"] #topbar,
+body[data-dock="1"] #view,
+body[data-dock="1"] #tabbar,
+body[data-dock="1"] #kbFab,
+body[data-dock="1"] #syncBoot,
+body[data-dock="1"] #toast { display: none !important; }
+/* 小球：dock 窗口里居中偏上，默认待命=安静小圆点，有消息=放大+红色脉冲（视觉弹出） */
+body[data-dock="1"] .room-fab {
+  right: auto; bottom: auto; left: 16px; top: 16px;
+  width: 56px; height: 56px;
+  transition: width .28s cubic-bezier(.2,.8,.2,1), height .28s cubic-bezier(.2,.8,.2,1), box-shadow .28s, opacity .28s;
+  touch-action: none; user-select: none; -webkit-user-select: none;
+}
+body[data-dock="1"] .room-fab .rf-ico { font-size: 24px; transition: font-size .28s; }
+body[data-dock="1"] .room-fab.dock-quiet {
+  width: 40px; height: 40px; opacity: .62;
+  box-shadow: 0 3px 10px rgba(245,72,60,.25);
+}
+body[data-dock="1"] .room-fab.dock-quiet .rf-ico { font-size: 18px; }
+body[data-dock="1"] .room-fab.has-msg {
+  width: 78px; height: 78px; opacity: 1;
+  box-shadow: 0 8px 28px rgba(245,72,60,.6), 0 0 0 0 rgba(245,72,60,.55);
+  animation: dockPulse 1.5s ease-out infinite;
+}
+body[data-dock="1"] .room-fab.has-msg .rf-ico { font-size: 34px; }
+body[data-dock="1"] .room-fab.dragging { animation: none; transition: none; opacity: .95; cursor: grabbing; }
+body[data-dock="1"] .room-fab .rf-badge { top: -8px; right: -8px; font-size: 13px; min-width: 24px; height: 24px; line-height: 20px; }
+@keyframes dockPulse {
+  0%   { box-shadow: 0 8px 28px rgba(245,72,60,.6), 0 0 0 0 rgba(245,72,60,.55); }
+  70%  { box-shadow: 0 8px 28px rgba(245,72,60,.6), 0 0 0 18px rgba(245,72,60,0); }
+  100% { box-shadow: 0 8px 28px rgba(245,72,60,.6), 0 0 0 0 rgba(245,72,60,0); }
+}
+/* 小窗口里弹层占满，标题大一点方便触屏点 */
+body[data-dock="1"] .sheet { max-width: 100%; max-height: 92vh; border-radius: 16px 16px 0 0; }
+
 /* v1.57.0：消息卡上的确认/回复按钮组 + 内联回复框 */
 .rf-ops { display: inline-flex; gap: 6px; margin-left: 8px; vertical-align: middle; }
 .rf-ops .btn.sm { min-height: 30px; padding: 4px 10px; font-size: 12.5px; border-radius: 8px; }
