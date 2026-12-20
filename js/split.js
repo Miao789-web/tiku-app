@@ -67,8 +67,36 @@ const Splitter = (function () {
     return { no: no, text: String(text || '').trim(), subs: [], options: [], raw: '' };
   }
 
+  /* ---------- 判断题列表（v1.62.0）----------
+   * 形如「陈述句。（ ）」逐行排列的多道判断题：OCR 常把整页判断题连成一段，
+   * 行首没有题号，末尾各带一个空括号。此时按行拆成独立判断题，而不是并成一题。
+   * 只认「句子 + 空括号（ ）/()」结尾的行，≥2 行才触发，避免误伤普通段落。 */
+  const RE_JUDGE_LINE = /[。.!！?？]?\s*[（(]\s*[)）]\s*$/;
+  function isJudgeLine(line) {
+    const s = String(line || '').trim();
+    if (!RE_JUDGE_LINE.test(s)) return false;
+    const head = s.replace(RE_JUDGE_LINE, '').trim();
+    return head.length >= 6;   // 括号前要有实际陈述，不只是「( )」
+  }
+  function judgeList(text) {
+    const lines = String(text || '').replace(/\r/g, '').split('\n')
+      .map(function (l) { return l.replace(/[\t\u00a0]/g, ' ').trim(); })
+      .filter(Boolean);
+    if (lines.length < 2) return null;
+    const hits = lines.filter(isJudgeLine);
+    if (hits.length !== lines.length) return null;   // 每一行都得是判断题，才整体按判断题列表处理
+    return hits.map(function (line, i) {
+      const q = newQuestion(i + 1, line);
+      q.raw = line;
+      q.type = '判断题';
+      return postProcess(q);
+    });
+  }
+
   /* ---------- 主切分 ---------- */
   function split(text) {
+    const jl = judgeList(text);
+    if (jl) return jl;
     const lines = logicalLines(text);
     const items = [];
     let cur = null;
@@ -138,6 +166,8 @@ const Splitter = (function () {
   function detectType(q) {
     const t = fullText(q);
     if ((q.options || []).length >= 2) return '选择题';
+    // v1.62.0：整句以「句号 + 空括号（ ）」收尾＝判断题的作答格式（区别于填空：括号是句子成分、前面没句号）
+    if (/[。！？!?]\s*[（(]\s*[)）]\s*$/.test(t.trim())) return '判断题';
     if (/判断|对的画|错的画|打“?√|打“?×/.test(t)) return '判断题';
     if (/[（(]\s*[)）]|_{2,}|＿{2,}|____/.test(t)) return '填空题';
     if (/计算|口算|竖式|脱式|解方程|直接写出得数|简便方法/.test(t)) return '计算题';
@@ -168,7 +198,7 @@ const Splitter = (function () {
     q.text = ex.body;
     q.answer = ex.answer;
     q.solution = ex.solution;
-    q.type = detectType(q);
+    q.type = q.type || detectType(q);   // v1.62.0：判断题列表已预判题型，不被覆盖
     q.difficulty = detectDifficulty(q);
     return q;
   }
@@ -186,5 +216,5 @@ const Splitter = (function () {
       });
   }
 
-  return { split, splitByMarker, fullText, detectType, detectDifficulty, splitOptions };
+  return { split, splitByMarker, fullText, detectType, detectDifficulty, splitOptions, judgeList, isJudgeLine };
 })();

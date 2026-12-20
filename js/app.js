@@ -2670,6 +2670,35 @@
   }
 
   /* =========================================================
+   * 判断题答案：√ / × 单选 + 判错原因（选填）  v1.62.0
+   * ======================================================= */
+  function isJudgeType(t) { return /判断/.test(String(t || '')); }
+  function judgeNorm(ans) {
+    const s = String(ans == null ? '' : ans).trim();
+    if (/^[√✓对是正确T]$/i.test(s)) return '√';
+    if (/^[×✗错否错误F]$/i.test(s)) return '×';
+    return s;
+  }
+  /** 判断题 √× 单选按钮组；判错（×）时才让调用方显示「错误原因」输入框 */
+  function judgePickHtml(cur, act, attrs, id) {
+    const v = judgeNorm(cur);
+    return '<div class="ans-pick judge-pick"' + (id ? ' id="' + id + '"' : '') + '>' +
+      ['√', '×'].map(function (m) {
+        return '<button class="ans-pick-b judge-b' + (v === m ? ' active' : '') + '" data-act="' + act + '"' +
+          (attrs || '') + ' data-v="' + m + '">' + m + '</button>';
+      }).join('') +
+      '<span class="ans-pick-t">√ 对 / × 错（单选）</span></div>';
+  }
+  function judgePickRefresh(id, ans) {
+    const box = document.getElementById(id);
+    if (!box) return;
+    const v = judgeNorm(ans);
+    box.querySelectorAll('.ans-pick-b').forEach(function (b) {
+      b.classList.toggle('active', v === b.dataset.v);
+    });
+  }
+
+  /* =========================================================
    * 数学键盘（v1.26.0）：大写字母 + 常用数学符号
    *   连续打 A′B′C′D′ 这种图形命名：点 A → 点 ′ → 点 B … 一路连着按，
    *   不用来回切输入法；插入到光标处，原输入框的 input 事件照常触发（草稿照常写回）。
@@ -3024,7 +3053,8 @@
           '<img src="' + esc(im.src || im) + '" alt="配图" style="cursor:zoom-in"></div>';
       }).join('') + '</div>');
     }
-    if (q.answer) parts.push('<div class="answer-line" style="margin-top:8px"><b>答案：</b>' + esc(q.answer) + '</div>');
+    if (q.answer) parts.push('<div class="answer-line" style="margin-top:8px"><b>答案：</b>' + esc(isJudgeType(q.type) ? judgeNorm(q.answer) : q.answer) + '</div>');
+    if (q.wrongReason) parts.push('<div class="muted" style="font-size:13px;margin-top:6px;line-height:1.6"><b>错误原因：</b>' + esc(q.wrongReason) + '</div>');
     if (q.solution) parts.push('<div class="muted" style="font-size:13px;margin-top:6px;line-height:1.6"><b>思路：</b>' + esc(q.solution) + '</div>');
     box.querySelector('.qtl-body').innerHTML = parts.join('');
     box.classList.add('show');
@@ -3162,7 +3192,8 @@
       (open
         ? (q.answer
             ? '<div class="solution-box" style="margin:10px 12px;background:var(--ok-soft);border-color:#c9efdb">' +
-                '<div class="answer-line" style="margin-top:0"><b>答案：</b>' + esc(q.answer) + '</div></div>'
+                '<div class="answer-line" style="margin-top:0"><b>答案：</b>' + esc(isJudgeType(q.type) ? judgeNorm(q.answer) : q.answer) + '</div>' +
+                (q.wrongReason ? '<div class="muted" style="font-size:12.5px;margin-top:4px"><b>错误原因：</b>' + esc(q.wrongReason) + '</div>' : '') + '</div>'
             : '') +
           (q.assetId
             ? '<div class="mt8" style="margin:0 12px;border-radius:10px;overflow:hidden;border:1px solid var(--line)">' +
@@ -3885,7 +3916,8 @@
       '<p class="cmp-text">' + esc(q.text) + '</p>' +
       ((q.options && q.options.length) ? '<p class="cmp-text opt">' + q.options.map(esc).join('<br>') + '</p>' : '') +
       imgs +
-      (q.answer ? '<div class="answer-line"><b>答案：</b>' + esc(q.answer) + '</div>' : '') +
+      (q.answer ? '<div class="answer-line"><b>答案：</b>' + esc(isJudgeType(q.type) ? judgeNorm(q.answer) : q.answer) + '</div>' : '') +
+      (q.wrongReason ? '<div class="muted" style="font-size:12.5px;margin-top:4px"><b>错误原因：</b>' + esc(q.wrongReason) + '</div>' : '') +
       (q.solution ? '<div class="solution-box mt8"><b>解题思路</b>' + esc(q.solution) + '</div>' : '') +
     '</div>';
   }
@@ -5916,7 +5948,13 @@
             : '<p class="qtext tap" data-act="draft:inlineEdit" data-i="' + i + '" title="点一下直接改题干">' + esc(body) + '</p>') +
           '<div class="field mt8" style="margin-bottom:0"><label>答案（选填' + (d.answerFromRed ? ' · 红笔识别，请核对' : '') + (d.answerFromDoc ? ' · 文档答案表，请核对' : '') + '）</label>' +
             (isChoiceType(d.type) ? choicePickHtml(d.answer, 'draft:ansPick', ' data-i="' + i + '"', 'ansPick' + i) : '') +
+            (isJudgeType(d.type) ? judgePickHtml(d.answer, 'draft:judgePick', ' data-i="' + i + '"', 'judgePick' + i) : '') +
             '<input class="input" data-draft-ans="' + i + '" data-kb="1" value="' + esc(d.answer || '') + '" placeholder="可留空，入库后随时补"></div>' +
+          (isJudgeType(d.type)
+            ? '<div class="field mt8 judge-reason" id="judgeReason' + i + '"' + (judgeNorm(d.answer) === '×' ? '' : ' style="display:none"') + '>' +
+                '<label>错误原因（选填，判 × 时给学生的说明）</label>' +
+                '<textarea class="textarea" data-draft-wrong="' + i + '" data-kb="1" style="min-height:60px" placeholder="这题为什么错，可留空">' + esc(d.wrongReason || '') + '</textarea></div>'
+            : '') +
           (d.images && d.images.length
             ? imgGridHtml(d.images, { del: 'draft:rimg', i: i, draft: i }) +
               '<p class="muted" style="font-size:12px;margin-top:4px">↑ 题目图形（点图放大可构图，点 ✕ 移除，点「配图」可换图）</p>'
@@ -6008,6 +6046,23 @@
           if (d) {
             if (!el._histPushed) { histPush(); el._histPushed = true; }
             d.answer = el.value;
+            // v1.62.0：判断题答案手输 × 时同步显示错误原因框
+            if (isJudgeType(d.type)) {
+              const wr = document.getElementById('judgeReason' + el.dataset.draftAns);
+              if (wr) wr.style.display = judgeNorm(el.value) === '×' ? '' : 'none';
+              judgePickRefresh('judgePick' + el.dataset.draftAns, el.value);
+            }
+          }
+        });
+      });
+      // v1.62.0：判断题「错误原因」输入框（选填），输入即写回草稿
+      document.querySelectorAll('[data-draft-wrong]').forEach(function (el) {
+        el.addEventListener('focus', function () { el._histPushed = false; });
+        el.addEventListener('input', function () {
+          const d = S.drafts[+el.dataset.draftWrong];
+          if (d) {
+            if (!el._histPushed) { histPush(); el._histPushed = true; }
+            d.wrongReason = el.value;
           }
         });
       });
@@ -8174,7 +8229,7 @@
         drafts.push({
           key: Util.uid('d'), imgIndex: idx, no: it.no,
           text: it.text, subs: it.subs, options: it.options,
-          answer: it.answer || redTxt, solution: it.solution,
+          answer: it.answer || redTxt, solution: it.solution, wrongReason: it.wrongReason || '',
           answerFromRed: !it.answer && !!redTxt,
           type: it.type, difficulty: it.difficulty,
           images: mine, reviewUnits: [],
@@ -8330,7 +8385,8 @@
           if (isReviewUnit(s.unit) && !d.reviewManual && u0) { d.reviewUnits = [u0]; d.reviewAuto = true; }
         }
         d.solution = r.solution || d.solution;
-        d.type = r.type || d.type;
+        // v1.62.0：判断题（含句末空括号识别出的）不被 AI 归类改掉题型
+        d.type = (d.type === '判断题') ? '判断题' : (r.type || d.type);
         d.difficulty = r.difficulty || d.difficulty;
         d.answer = r.answer || d.answer;
         d.confidence = r.confidence || 0;
@@ -8449,6 +8505,7 @@
       subs: d.subs || [],
       answer: d.answer || '',
       solution: d.solution || '',
+      wrongReason: d.wrongReason || '',   // v1.62.0：判断题判错原因（选填）
       images: (d.images && d.images.length) ? d.images : [],
       assetId: assetId || '',
       confidence: d.confidence,
@@ -9862,7 +9919,13 @@
             '<textarea class="textarea" id="deText" data-kb="1" style="min-height:130px">' + esc(body) + '</textarea></div>' +
           '<div class="field"><label>答案（选填）</label>' +
             (isChoiceType(draft.type) ? choicePickHtml(draft.answer, 'de:ansPick', '', 'deAnsPick') : '') +
+            (isJudgeType(draft.type) ? judgePickHtml(draft.answer, 'de:judgePick', '', 'deJudgePick') : '') +
             '<input class="input" id="deAns" data-kb="1" value="' + esc(draft.answer || '') + '" placeholder="可留空，入库后随时补"></div>' +
+          (isJudgeType(draft.type)
+            ? '<div class="field mt8 judge-reason" id="deJudgeReason"' + (judgeNorm(draft.answer) === '×' ? '' : ' style="display:none"') + '>' +
+                '<label>错误原因（选填，判 × 时给学生的说明）</label>' +
+                '<textarea class="textarea" id="deWrongReason" data-kb="1" style="min-height:60px" placeholder="这题为什么错，可留空">' + esc(draft.wrongReason || '') + '</textarea></div>'
+            : '') +
           '<div class="row" style="gap:8px">' +
             '<div class="field" style="flex:1.4;margin:0"><label>题型（可改）</label>' +
               '<select class="select" id="deType">' + typeOpts + '</select></div>' +
@@ -9878,16 +9941,26 @@
         onMount: function () {
           const sel = document.getElementById('deType');
           if (!sel) return;
-          sel.addEventListener('change', function () {
+          // v1.62.0：题型切换时，选择题/判断题按钮组 + 错误原因框同步显隐
+          const applyType = function () {
             const inp = document.getElementById('deAns');
-            const wrap = document.getElementById('deAnsPick');
-            if (!inp || !wrap) return;
-            wrap.style.display = isChoiceType(sel.value) ? '' : 'none';
-            if (isChoiceType(sel.value)) {
-              inp.value = inp.value.toUpperCase();
-              choicePickRefresh('deAnsPick', inp.value);
-            }
+            if (!inp) return;
+            const cw = document.getElementById('deAnsPick');
+            const jw = document.getElementById('deJudgePick');
+            const jr = document.getElementById('deJudgeReason');
+            if (cw) cw.style.display = isChoiceType(sel.value) ? '' : 'none';
+            if (jw) jw.style.display = isJudgeType(sel.value) ? '' : 'none';
+            if (jr) jr.style.display = (isJudgeType(sel.value) && judgeNorm(inp.value) === '×') ? '' : 'none';
+            if (isChoiceType(sel.value)) { inp.value = inp.value.toUpperCase(); choicePickRefresh('deAnsPick', inp.value); }
+            if (isJudgeType(sel.value)) judgePickRefresh('deJudgePick', inp.value);
+          };
+          sel.addEventListener('change', applyType);
+          const deAnsEl = document.getElementById('deAns');
+          if (deAnsEl) deAnsEl.addEventListener('input', function () {
+            const jr = document.getElementById('deJudgeReason');
+            if (jr && isJudgeType(sel.value)) jr.style.display = judgeNorm(deAnsEl.value) === '×' ? '' : 'none';
           });
+          applyType();
         }
       });
     },
@@ -9921,6 +9994,9 @@
       const df = Number((document.getElementById('deDiff') || {}).value);
       if (df) draft.difficulty = df;
       draft.solution = ((document.getElementById('deSol') || {}).value || '').trim();
+      // v1.62.0：判断题错误原因（选填）
+      const deWr = document.getElementById('deWrongReason');
+      if (deWr) draft.wrongReason = deWr.value.trim();
       // v1.23.2：改题干（哪怕内容变了）都不再动「待确认」标记——
       // 黄标只表示「考点是系统自动配的、老师还没确认过」，跟改字无关
       UI.close();
@@ -10847,6 +10923,27 @@
       if (!el) return;
       el.value = choiceToggle(el.value, d.v);
       choicePickRefresh('deAnsPick', el.value);
+    },
+    /* ---- 判断题答案点选（√ / × 单选）  v1.62.0 ---- */
+    'draft:judgePick': function (d) {
+      const i = +d.i, draft = S.drafts[i];
+      if (!draft) return;
+      histPush();
+      draft.answer = d.v;   // √ 或 ×，单选
+      const inp = document.querySelector('[data-draft-ans="' + i + '"]');
+      if (inp) inp.value = draft.answer;
+      judgePickRefresh('judgePick' + i, draft.answer);
+      // 判 × 才显示错误原因框
+      const wr = document.getElementById('judgeReason' + i);
+      if (wr) wr.style.display = d.v === '×' ? '' : 'none';
+    },
+    'de:judgePick': function (d) {
+      const el = document.getElementById('deAns');
+      if (!el) return;
+      el.value = d.v;
+      judgePickRefresh('deJudgePick', el.value);
+      const wr = document.getElementById('deJudgeReason');
+      if (wr) wr.style.display = d.v === '×' ? '' : 'none';
     },
     'qe:ansPick': function (d) {
       const el = document.getElementById('qeAns');
@@ -11920,7 +12017,8 @@
         title: Paper.dateStr(q.createdAt) + (q.batchName ? ' · ' + q.batchName : ''),
         body: '<p class="qtext" style="padding:0 0 10px">' + esc(q.text) + optionsHtml(q) + '</p>' +
           '<div class="solution-box" style="margin:0 0 12px"><b>解题思路</b>' + esc(q.solution || '（暂无）') +
-          (q.answer ? '<div class="answer-line"><b>答案：</b>' + esc(q.answer) + '</div>' : '') + '</div>' +
+          (q.wrongReason ? '<div class="muted" style="font-size:12.5px;margin-top:4px"><b>错误原因：</b>' + esc(q.wrongReason) + '</div>' : '') +
+          (q.answer ? '<div class="answer-line"><b>答案：</b>' + esc(isJudgeType(q.type) ? judgeNorm(q.answer) : q.answer) + '</div>' : '') + '</div>' +
           '<div class="row" style="gap:8px">' +
             '<button class="btn ghost grow" data-act="sheet:close">关闭</button>' +
             '<button class="btn soft grow" data-act="q:samePoint" data-id="' + q.pointId + '">查看考点</button>' +
@@ -13712,6 +13810,7 @@
     dcKindsSummary: dcKindsSummary, dcWeekNoOf: dcWeekNoOf, dcWeekKeyOf: dcWeekKeyOf,
     poolOrderIdx: poolOrderIdx, poolMarkManual: poolMarkManual, editQImage: editQImage,
     isChoiceType: isChoiceType, choiceToggle: choiceToggle, choiceLettersOf: choiceLettersOf,
+    isJudgeType: isJudgeType, judgeNorm: judgeNorm, judgePickHtml: judgePickHtml, judgePickRefresh: judgePickRefresh,   // v1.62.0 判断题 √×
     choicePickHtml: choicePickHtml, kbInsert: kbInsert, kbOpen: kbOpen, kbClose: kbClose,
     dcSolveFixes: dcSolveFixes, dcSameNum: dcSameNum, dcCalcFr: dcCalcFr, dcFrVal: dcFrVal, dcFrEq: dcFrEq,   // v1.48.0 精确复核
     autoAssignLessons: autoAssignLessons, syncCatalogLessons: syncCatalogLessons, pointBaseName: pointBaseName,
