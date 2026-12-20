@@ -227,5 +227,56 @@ const Normalize = (function () {
     return String(name || '').replace(/·第\d+单元$/, '').trim().replace(/\s+/g, '');
   }
 
-  return { resolve, resolveStrict, similarity, canonicalOf, clean, norm, pretty, pointBase, ALIAS_GROUPS };
+  /**
+   * v1.64.0：找一个「相近但不完全同名」的已有考点，供用户手动新建/改名时询问「是否并入」。
+   * 判定沿用 resolve 的三关（精确/别名/相似度≥0.86/包含），但：
+   *   - 只读、不写库、不改 aliases（是否并入由用户决定，不擅自归并）；
+   *   - 排除「一字不差的同名」——那种情况调用方直接复用、不必问。
+   * @returns {Promise<{point:object, matched:string, score:number}|null>}
+   */
+  async function findNear(rawName, ctx, excludeId) {
+    const subject = (ctx && ctx.subject) || '数学';
+    const grade = (ctx && ctx.grade) || '五年级';
+    const raw = String(rawName == null ? '' : rawName).trim().replace(/\s+/g, '') || '未分类';
+    const target = pretty(raw) || '未分类';
+    const targetNorm = norm(target);
+    const rawClean = clean(raw);
+    const points = (await DB.all('points')).filter(function (p) {
+      return p.subject === subject && p.grade === grade && p.id !== excludeId;
+    });
+    // 一字不差同名不算「相近」——调用方直接复用，不走询问
+    const exactRaw = points.find(function (p) {
+      return String(p.name || '').trim().replace(/\s+/g, '') === raw || pointBase(p.name) === raw;
+    });
+    if (exactRaw) return null;
+
+    // 别名 / 清洗后精确（norm 相等）
+    for (const p of points) {
+      if (p.norm === targetNorm) return { point: p, matched: 'exact', score: 1 };
+      const aliases = (p.aliases || []).map(clean);
+      if (aliases.indexOf(targetNorm) >= 0 || aliases.indexOf(rawClean) >= 0) {
+        return { point: p, matched: 'alias', score: 0.96 };
+      }
+    }
+    // 相似度
+    let best = null, bestScore = 0;
+    points.forEach(function (p) {
+      if (Math.abs((p.norm || '').length - targetNorm.length) > 3) return;
+      const s = similarity(p.name, target);
+      if (s > bestScore) { bestScore = s; best = p; }
+    });
+    if (best && bestScore >= 0.86) return { point: best, matched: 'fuzzy', score: bestScore };
+    // 包含关系
+    for (const p of points) {
+      const a = p.norm || '', b = targetNorm;
+      const shorter = a.length < b.length ? a : b;
+      const longer = a.length < b.length ? b : a;
+      if (shorter.length >= 4 && longer.indexOf(shorter) >= 0 && longer.length - shorter.length <= 4) {
+        return { point: p, matched: 'contains', score: 0.8 };
+      }
+    }
+    return null;
+  }
+
+  return { resolve, resolveStrict, findNear, similarity, canonicalOf, clean, norm, pretty, pointBase, ALIAS_GROUPS };
 })();

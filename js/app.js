@@ -2073,6 +2073,32 @@
     return out;
   }
 
+  /* v1.64.0：用户手动新建/改名考点时，若输入名与已有考点「相近但不同名」，先问一句是否并入。
+     用户选「是」→ 复用已有考点；选「否」→ 按用户原名新建。完全同名/完全不相干都不问。
+     测试可注入 _pointMergeAsk 钩子（返回 true/false）代替 UI.confirm。 */
+  let _pointMergeAsk = null;
+  function setPointMergeAsk(fn) { _pointMergeAsk = fn || null; }
+  async function askPointMerge(near, typedName, mode) {
+    const name = near.point.name;
+    const text = mode === 'rename'
+      ? ('你改的名字「' + typedName + '」和已有考点「' + name + '」比较接近。\n\n' +
+         '要把当前考点并入「' + name + '」吗？\n选「取消」则只改名、不并入。')
+      : ('你输入的考点「' + typedName + '」和已有考点「' + name + '」比较接近。\n\n' +
+         '要把这次的考点并入「' + name + '」吗？\n选「取消」则按你输入的名字单独新建。');
+    if (_pointMergeAsk) {
+      let yes = false;
+      try { yes = await _pointMergeAsk(near, typedName); } catch (e) { yes = false; }
+      return !!yes;
+    }
+    return !!(await UI.confirm(text));
+  }
+  /** strict 新建前探测相近考点并询问；返回 near（用户同意并入）/ null（按原名新建） */
+  async function askMergeNear(base, subject, grade) {
+    const near = await Normalize.findNear(base, { subject: subject, grade: grade });
+    if (!near || !near.point) return null;
+    return (await askPointMerge(near, base)) ? near : null;
+  }
+
   async function resolveUnitPoint(rawName, unit, subject, grade, strict) {
     // v1.63.0：strict＝用户手动新建/编辑考点——原样保留名字，不做别名/模糊归并
     const base = (strict ? (String(rawName || '').trim().replace(/\s+/g, '') || '未分类') : (Normalize.pretty(rawName || '') || '未分类'));
@@ -2099,6 +2125,18 @@
           await DB.put('points', hit);
         }
         return { point: hit, isNew: false, matched: 'exact', score: 1 };
+      }
+      // v1.64.0 strict：无一字不差同名，但若有相近考点，先问用户是否并入
+      if (strict) {
+        const near = await askMergeNear(base, subject, grade);
+        if (near) {
+          const np = near.point;
+          if (unit && (np.units || []).indexOf(unit) < 0) {
+            np.units = (np.units || []).concat([unit]);
+            await DB.put('points', np);
+          }
+          return { point: np, isNew: false, matched: 'user-merge', score: near.score };
+        }
       }
       // 新建带后缀的考点（别名记下无后缀叫法，方便下次联想）
       const point = {
@@ -2131,6 +2169,18 @@
         }
         return { point: hit, isNew: false, matched: 'unit-exact', score: 1 };
       }
+      // v1.64.0 strict：同单元无精确同名，但若有相近考点，先问用户是否并入
+      if (strict) {
+        const near = await askMergeNear(base, subject, grade);
+        if (near) {
+          const np = near.point;
+          if ((np.units || []).indexOf(unit) < 0) {
+            np.units = (np.units || []).concat([unit]);
+            await DB.put('points', np);
+          }
+          return { point: np, isNew: false, matched: 'user-merge', score: near.score };
+        }
+      }
       const point = {
         id: Util.uid('p'), name: base, norm: nb,
         subject: subject, grade: grade, units: [unit],
@@ -2141,7 +2191,12 @@
     }
 
     // 3) 没选单元：strict 走严格模式（原样新建），否则按原来的全局同义规则解析
-    if (strict) return Normalize.resolveStrict(base, { subject: subject, grade: grade });
+    if (strict) {
+      // v1.64.0：严格模式在新建前，若名字与已有考点相近，先问用户是否并入
+      const near = await askMergeNear(base, subject, grade);
+      if (near) return { point: near.point, isNew: false, matched: 'user-merge', score: near.score };
+      return Normalize.resolveStrict(base, { subject: subject, grade: grade });
+    }
     return Normalize.resolve(base, { subject: subject, grade: grade });
   }
 
@@ -12692,6 +12747,15 @@
         await navigate('point', { id: dup.id });
         return;
       }
+      /* v1.64.0：改名后若有「相近但不同名」的考点，先问用户是否并入；
+         选是→并入，选否→按新名原样改名（一字不差的同名上面已直接合并）。 */
+      const near = await Normalize.findNear(newName, { subject: p0.subject, grade: p0.grade }, p0.id);
+      if (near && near.point && (await askPointMerge(near, newName, 'rename'))) {
+        await Store.Points.merge(p0.id, near.point.id);
+        UI.toast('已并入相近考点「' + near.point.name + '」');
+        await navigate('point', { id: near.point.id });
+        return;
+      }
       const p = (await DB.get('points', p0.id)) || p0;
       const oldUnits = (p.units || []).slice();
       /* v1.34.0：以前只改 points 表，题上存的考点名还是旧的 → 单元题卡里罗列不变。
@@ -13797,6 +13861,7 @@
     splitDraftAt: splitDraftAt,   // v1.50.0 拆分保留原题考点
     seedDemo: seedDemo, Store: Store, resolveUnitPoint: resolveUnitPoint, unitSuffixOf: unitSuffixOf,
     Normalize: Normalize,   // v1.63.0 严格模式新建考点测试
+    setPointMergeAsk: setPointMergeAsk,   // v1.64.0 相近考点询问钩子（测试注入）
     dcDaySet: dcDaySet, dcWeightedPool: dcWeightedPool, dcNextMonday: dcNextMonday,
     dcalcBuild: dcalcBuild,   // v1.49.0 自动续期/调整开始日期
     saveDcalcPlanDraft: saveDcalcPlanDraft, readDcalcPlanDraft: readDcalcPlanDraft, clearDcalcPlanDraft: clearDcalcPlanDraft,   // v1.54.0 草稿自动生效/云同步
