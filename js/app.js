@@ -2073,8 +2073,9 @@
     return out;
   }
 
-  async function resolveUnitPoint(rawName, unit, subject, grade) {
-    const base = Normalize.pretty(rawName || '') || '未分类';
+  async function resolveUnitPoint(rawName, unit, subject, grade, strict) {
+    // v1.63.0：strict＝用户手动新建/编辑考点——原样保留名字，不做别名/模糊归并
+    const base = (strict ? (String(rawName || '').trim().replace(/\s+/g, '') || '未分类') : (Normalize.pretty(rawName || '') || '未分类'));
     const suf = unitSuffixOf(unit, subject, grade);
     const suffixed = (base !== '未分类' && suf && !/第\d+单元$/.test(base)) ? base + suf : base;
     const pts = (await DB.all('points')).filter(function (p) {
@@ -2088,7 +2089,10 @@
     if (suffixed !== base) {
       const target = base + suf;
       const n = Normalize.norm(target);
-      const hit = pts.find(function (p) { return p.norm === n; });
+      // strict：只认一字不差的同名（含去后缀比较），绝不因「解决问题/的」被剥离而误并到别的考点
+      const hit = strict
+        ? pts.find(function (p) { return String(p.name || '').trim().replace(/\s+/g, '') === target || Normalize.pointBase(p.name) === base; })
+        : pts.find(function (p) { return p.norm === n; });
       if (hit) {
         if (unit && (hit.units || []).indexOf(unit) < 0) {
           hit.units = (hit.units || []).concat([unit]);
@@ -2114,10 +2118,12 @@
       const sameUnit = pts.filter(function (p) {
         return (p.units || []).indexOf(unit) >= 0 || unitSuffixToUnit(p.name, subject, grade) === unit;
       });
-      const hit = sameUnit.find(function (p) {
-        return p.norm === nb || Normalize.pretty(pointBaseName(p.name)) === base ||
-          (p.aliases || []).some(function (a) { return Normalize.pretty(a) === base; });
-      });
+      const hit = strict
+        ? sameUnit.find(function (p) { return String(p.name || '').trim().replace(/\s+/g, '') === base || Normalize.pointBase(p.name) === base; })
+        : sameUnit.find(function (p) {
+            return p.norm === nb || Normalize.pretty(pointBaseName(p.name)) === base ||
+              (p.aliases || []).some(function (a) { return Normalize.pretty(a) === base; });
+          });
       if (hit) {
         if ((hit.units || []).indexOf(unit) < 0) {
           hit.units = (hit.units || []).concat([unit]);
@@ -2134,7 +2140,8 @@
       return { point: point, isNew: true, matched: 'unit-new', score: 1 };
     }
 
-    // 3) 没选单元：按原来的全局同义规则解析
+    // 3) 没选单元：strict 走严格模式（原样新建），否则按原来的全局同义规则解析
+    if (strict) return Normalize.resolveStrict(base, { subject: subject, grade: grade });
     return Normalize.resolve(base, { subject: subject, grade: grade });
   }
 
@@ -11211,9 +11218,9 @@
       if (r2 === null) return;   // 取消选单元 → 回到考点弹层
       const units = r2.units || [];
       const lesson = r2.lesson || '';
-      // 立即创建考点（带单元后缀、走归一化复用已有考点），不等入库
+      // v1.63.0：用户手动新建考点——原样保留名字，只认完全同名复用，不再归一到已有考点
       const u0 = units[0] || '';
-      const res = await resolveUnitPoint(name, u0, S._ppm.subject, S._ppm.grade);
+      const res = await resolveUnitPoint(name, u0, S._ppm.subject, S._ppm.grade, true);
       const p = res.point;
       // 插入联想快照：本次弹层内输入前几个字立刻能搜到
       if (!S._ppm.points.some(function (x) { return x.id === p.id; })) S._ppm.points.push(p);
@@ -11970,9 +11977,9 @@
         const pts = [];
         for (const e of picked) {
           if (e.id) { pts.push({ id: e.id, name: e.name }); continue; }
-          // 新建考点：按每道题自己的章节带上「·第N单元」后缀
+          // 新建考点：v1.63.0 按用户输入原样保留，不再归一到已有考点
           try {
-            const res = await resolveUnitPoint(e.name, (e.units && e.units[0]) || q.unit, q.subject, q.grade);
+            const res = await resolveUnitPoint(e.name, (e.units && e.units[0]) || q.unit, q.subject, q.grade, true);
             pts.push({ id: res.point.id, name: res.point.name });
           } catch (err) {
             pts.push({ id: '', name: e.name });
@@ -12282,7 +12289,8 @@
         let base = pointSel.value || '未分类';
         if (unit && /·第\d+单元$/.test(base)) base = base.replace(/·第\d+单元$/, '');
         try {
-          const res = await resolveUnitPoint(base, unit, q.subject, q.grade);
+          // v1.63.0：用户手动选/改考点，原样保留，不归一到别的考点
+          const res = await resolveUnitPoint(base, unit, q.subject, q.grade, true);
           patch.pointId = res.point.id;
           patch.pointName = res.point.name;
           patch.unit = unit;
@@ -12576,9 +12584,9 @@
       const pts = [];
       for (const e of picked) {
         if (e.id) { pts.push({ id: e.id, name: e.name }); continue; }
-        // 按题目所在章节给新考点带上「·第N单元」后缀
+        // 按题目所在章节给新考点带上「·第N单元」后缀；v1.63.0 用户新建原样保留不归一
         try {
-          const res = await resolveUnitPoint(e.name, (e.units && e.units[0]) || q.unit, q.subject, q.grade);
+          const res = await resolveUnitPoint(e.name, (e.units && e.units[0]) || q.unit, q.subject, q.grade, true);
           pts.push({ id: res.point.id, name: res.point.name });
         } catch (err) {
           pts.push({ id: '', name: e.name });
@@ -12672,11 +12680,16 @@
       const v = await UI.prompt({ title: '重命名考点', value: p0.name, rows: 2 });
       if (!v || !v.trim()) return;
       const newName = v.trim();
-      const res = await Normalize.resolve(newName, { subject: p0.subject, grade: p0.grade });
-      if (res.point.id !== p0.id) {
-        await Store.Points.merge(p0.id, res.point.id);
-        UI.toast('已并入「' + res.point.name + '」');
-        await navigate('point', { id: res.point.id });
+      /* v1.63.0：用户手动改名——只有在库里存在「一字不差的同名考点」时才合并；
+         否则按用户输入的新名原样改名，不再因「的/解决问题/别名/相似」自作聪明并入别的考点。 */
+      const dup = (await DB.all('points')).find(function (x) {
+        return x.id !== p0.id && x.subject === p0.subject && x.grade === p0.grade &&
+          String(x.name || '').trim().replace(/\s+/g, '') === newName.replace(/\s+/g, '');
+      });
+      if (dup) {
+        await Store.Points.merge(p0.id, dup.id);
+        UI.toast('已并入同名考点「' + dup.name + '」');
+        await navigate('point', { id: dup.id });
         return;
       }
       const p = (await DB.get('points', p0.id)) || p0;
@@ -13783,6 +13796,7 @@
     draftMetaOf: draftMetaOf, sessionMeta: sessionMeta, stampDraftMeta: stampDraftMeta, syncCurBatchMeta: syncCurBatchMeta, saveDraftOne: saveDraftOne, beginNewBatch: beginNewBatch,   // v1.45.0 分批练习信息
     splitDraftAt: splitDraftAt,   // v1.50.0 拆分保留原题考点
     seedDemo: seedDemo, Store: Store, resolveUnitPoint: resolveUnitPoint, unitSuffixOf: unitSuffixOf,
+    Normalize: Normalize,   // v1.63.0 严格模式新建考点测试
     dcDaySet: dcDaySet, dcWeightedPool: dcWeightedPool, dcNextMonday: dcNextMonday,
     dcalcBuild: dcalcBuild,   // v1.49.0 自动续期/调整开始日期
     saveDcalcPlanDraft: saveDcalcPlanDraft, readDcalcPlanDraft: readDcalcPlanDraft, clearDcalcPlanDraft: clearDcalcPlanDraft,   // v1.54.0 草稿自动生效/云同步

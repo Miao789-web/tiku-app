@@ -190,5 +190,42 @@ const Normalize = (function () {
     return { point: point, isNew: true, matched: 'new', score: 1 };
   }
 
-  return { resolve, similarity, canonicalOf, clean, norm, pretty, ALIAS_GROUPS };
+  /**
+   * v1.63.0 严格模式：用户「手动新建 / 手动编辑」考点时调用。
+   * 只认「一字不差的同名」复用已有考点；除此之外一律按用户输入的原名新建，
+   * 不剥 FILLERS、不套别名表、不做相似度/包含归并——尊重用户「我建这个就是有意为之」。
+   * 仅去首尾空格、压缩内部空白后比较（大小写/全半角按原样，不做语义改写）。
+   * @returns {Promise<{point:object, isNew:boolean, matched:string, score:number}>}
+   */
+  async function resolveStrict(rawName, ctx) {
+    const subject = (ctx && ctx.subject) || '数学';
+    const grade = (ctx && ctx.grade) || '五年级';
+    const target = String(rawName == null ? '' : rawName).trim().replace(/\s+/g, '') || '未分类';
+    const points = (await DB.all('points')).filter(function (p) {
+      return p.subject === subject && p.grade === grade;
+    });
+    // 完全同名（去掉单元后缀后也一样）才复用
+    const hit = points.find(function (p) {
+      return String(p.name || '').trim().replace(/\s+/g, '') === target ||
+        pointBase(p.name) === target;
+    });
+    if (hit) return { point: hit, isNew: false, matched: 'exact-strict', score: 1 };
+    const point = {
+      id: Util.uid('p'),
+      name: target,
+      norm: norm(target),
+      subject: subject,
+      grade: grade,
+      aliases: [],
+      count: 0,
+      createdAt: Date.now()
+    };
+    await DB.put('points', point);
+    return { point: point, isNew: true, matched: 'strict-new', score: 1 };
+  }
+  function pointBase(name) {
+    return String(name || '').replace(/·第\d+单元$/, '').trim().replace(/\s+/g, '');
+  }
+
+  return { resolve, resolveStrict, similarity, canonicalOf, clean, norm, pretty, pointBase, ALIAS_GROUPS };
 })();
