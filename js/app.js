@@ -44,7 +44,10 @@
     review: null,
     dcExpand: false,                 // 每日计算设置：是否展开（设置过之后默认折叠）
     kb: { open: false, target: null, more: false, upper: true },  // 数学键盘状态
-    room: { msgs: [], open: false, err: '', view: 'main', recordLimit: 3, replyingTo: '', replyDraft: '', desktop: false, gdel: [] }   // v1.56/57 教室消息
+    room: { msgs: [], open: false, err: '', view: 'main', recordLimit: 3, replyingTo: '', replyDraft: '', desktop: false, gdel: [] },   // v1.56/57 教室消息
+    // v1.61.0：确认页通用撤销/恢复栈。undo/redo 每一项 = 一份操作前草稿快照；
+    // qid/doc 仅「保存并入库」有值，撤销时删题库题、恢复时按 doc 重建（保留 id）。
+    hist: { undo: [], redo: [], docs: {} }
   };
 
   (function loadDefaults() {
@@ -5209,6 +5212,63 @@
     } catch (e) {}
   }
 
+  /* ===== v1.61.0：确认页通用撤销/恢复栈 =====
+     覆盖这一页所有会改草稿的动作：编辑、题干/答案/思路、拆分、合并、删除、配图、题型难度、入库。
+     每个历史节点 = 一份操作「前」的草稿深拷贝；draft 里没有 blob（blob 在 session.images），可安全 JSON 拷贝。
+     node.qid/node.doc 仅「保存并入库」有值：撤销时删掉题库那道题，恢复时按 doc 原样写回（id 不变）。 */
+  const HIST_MAX = 60;
+  function histSnap(qid, doc) {
+    return {
+      drafts: JSON.parse(JSON.stringify(S.drafts || [])),
+      session: S.session ? JSON.parse(JSON.stringify(S.session)) : null,
+      qid: qid || '', doc: doc || null
+    };
+  }
+  function histReset() { S.hist.undo = []; S.hist.redo = []; S.hist.docs = {}; }
+  function histPush(qid, doc) {
+    S.hist.undo.push(histSnap(qid, doc));
+    if (S.hist.undo.length > HIST_MAX) S.hist.undo.shift();
+    S.hist.redo = [];   // 新动作后，原先的「恢复」链作废（标准 undo/redo 语义）
+  }
+  function histApply(node) {
+    S.drafts = JSON.parse(JSON.stringify(node.drafts || []));
+    if (node.session) S.session = JSON.parse(JSON.stringify(node.session));
+    try { storeDraft(); } catch (e) {}
+  }
+  async function histUndo() {
+    if (!S.hist.undo.length) { UI.toast('没有可撤销的操作'); return; }
+    const node = S.hist.undo.pop();
+    // 当前状态压入 redo（带上被撤销动作的 qid/doc，供恢复时重建题库题）
+    const curQid = node.qid || '';
+    const curDoc = node.qid ? (S.hist.docs[node.qid] || node.doc) : null;
+    const cur = histSnap(curQid, curDoc);
+    S.hist.redo.push(cur);
+    // 撤销入库：删掉刚入库的那道题
+    if (node.qid) { try { await Store.Questions.remove(node.qid); } catch (e) {} }
+    histApply(node);
+    UI.toast('已撤销上一步', 1400);
+    await render();
+  }
+  async function histRedo() {
+    if (!S.hist.redo.length) { UI.toast('没有可恢复的操作'); return; }
+    const node = S.hist.redo.pop();
+    // 当前状态压回 undo
+    const curQid = node.qid || '';
+    const curDoc = node.qid ? (S.hist.docs[node.qid] || node.doc) : null;
+    const cur = histSnap(curQid, curDoc);
+    S.hist.undo.push(cur);
+    // 恢复入库：把那道题按原 id 写回题库
+    if (node.qid && node.doc) {
+      try {
+        const exists = await DB.get('questions', node.qid);
+        if (!exists) await DB.put('questions', node.doc);
+      } catch (e) {}
+    }
+    histApply(node);
+    UI.toast('已恢复上一步', 1400);
+    await render();
+  }
+
   function syncStatusHtml() {
     const cs = window.CloudSync;
     if (!cs) return '<p class="muted">同步组件没加载</p>';
@@ -5874,8 +5934,9 @@
             '<button data-act="draft:split" data-i="' + i + '">拆分</button>' +
             (i > 0 ? '<button data-act="draft:merge" data-i="' + i + '">合并到上一题</button>' : '') +
             '<button class="del" data-act="draft:del" data-i="' + i + '">删除</button>' +
-            /* v1.54.0：撤销上一题入库放到题卡按钮栏最右边——有可撤销的入库才显示，和题在同一屏 */
-            (S.lastSave ? '<button class="undo" data-act="undo:saveOne" title="撤销刚入库的上一题">↶ 撤销上一题入库</button>' : '') +
+            /* v1.61.0：通用撤销/恢复——替换原「撤销上一题入库」，覆盖本页所有改动。两按钮常驻，无可撤销/恢复时置灰。 */
+            '<button class="undo" data-act="hist:undo"' + (S.hist.undo.length ? '' : ' disabled') + ' title="撤销上一步（编辑/删除/拆分/配图/入库等）">↶ 撤销</button>' +
+            '<button class="undo" data-act="hist:redo"' + (S.hist.redo.length ? '' : ' disabled') + ' title="恢复上一步">↷ 恢复</button>' +
           '</div>' +
         '</article>';
       }).join('');
@@ -5940,9 +6001,14 @@
     after() {
       // 答案填写框（选填）：输入即写回草稿
       document.querySelectorAll('[data-draft-ans]').forEach(function (el) {
+        // v1.61.0：一次聚焦只记一条历史（逐字输入不刷屏撤销栈）
+        el.addEventListener('focus', function () { el._histPushed = false; });
         el.addEventListener('input', function () {
           const d = S.drafts[+el.dataset.draftAns];
-          if (d) d.answer = el.value;
+          if (d) {
+            if (!el._histPushed) { histPush(); el._histPushed = true; }
+            d.answer = el.value;
+          }
         });
       });
       // 练习名称 / 作业时间：输入即写回会话，避免弹层操作触发刷新后丢改动
@@ -9638,6 +9704,7 @@
       await navigate('capture');
     },
     'confirm:add': function () {
+      histPush();   // v1.61.0
       S.drafts.push({
         key: Util.uid('d'), imgIndex: 0, no: S.drafts.length + 1,
         text: '', subs: [], options: [], answer: '', solution: '',
@@ -9665,6 +9732,7 @@
     'draft:typeSet': function (d) {
       const dd = S.drafts[+d.i];
       if (!dd) return;
+      histPush();   // v1.61.0
       dd.type = d.v;
       UI.close();
       render();
@@ -9684,6 +9752,7 @@
     'draft:diffSet': function (d) {
       const dd = S.drafts[+d.i];
       if (!dd) return;
+      histPush();   // v1.61.0
       dd.difficulty = Number(d.v);
       UI.close();
       render();
@@ -9733,6 +9802,7 @@
       }
       const el = document.querySelector('[data-act="draft:inlineSave"]');
       if (el) { const card = el.closest('.qcard'); if (card) S._scrollAnchor = Math.max(0, card.getBoundingClientRect().top + window.scrollY); }
+      histPush();   // v1.61.0：撤销栈记下改题干前
       S.inlineEdit = null;
       draft.text = txt;
       draft.subs = []; draft.options = [];
@@ -9756,6 +9826,7 @@
       const i = +d.i;
       const draft = S.drafts[i];
       if (!draft) return;
+      histPush();   // v1.61.0
       draft.solution = '';
       S.solEdit = null;
       await render();
@@ -9768,6 +9839,7 @@
       if (!draft || !ta) { S.solEdit = null; await render(); return; }
       const el = document.querySelector('[data-act="draft:solSave"]');
       if (el) { const card = el.closest('.qcard'); if (card) S._scrollAnchor = Math.max(0, card.getBoundingClientRect().top + window.scrollY); }
+      histPush();   // v1.61.0
       draft.solution = ta.value.trim();
       S.solEdit = null;
       await render();
@@ -9825,6 +9897,7 @@
       if (!draft) return;
       const txt = ((document.getElementById('deText') || {}).value || '').trim();
       if (!txt) { UI.toast('题干不能为空'); return; }
+      histPush();   // v1.61.0：编辑保存前（含下面可能的拆分分支）记一笔
       // 编辑里识别到独立一行的 cf → 先问要不要按它拆分；选「取消」就当普通文字保存
       const parts = Splitter.splitByMarker(txt);
       if (parts.length >= 2) {
@@ -9876,6 +9949,7 @@
       if (!v) return;
       const parts = Splitter.splitByMarker(v);
       if (parts.length < 2) { UI.toast('没有找到 cf 分隔符，未拆分'); return; }
+      histPush();   // v1.61.0
       splitDraftAt(i, parts);
       await render();
       await classifyDrafts();
@@ -9885,6 +9959,7 @@
       if (i <= 0) return;
       const cur = S.drafts[i], prev = S.drafts[i - 1];
       const body = [cur.text].concat(cur.subs || [], cur.options || []).join('\n');
+      histPush();   // v1.61.0
       prev.text = (prev.text + '\n' + body).trim();
       prev.subs = []; prev.options = [];
       prev.type = Splitter.detectType(prev);
@@ -9904,6 +9979,7 @@
       await render();
     },
     'draft:del': async function (d) {
+      histPush();   // v1.61.0
       S.drafts.splice(+d.i, 1);
       await render();
     },
@@ -9929,6 +10005,11 @@
       // 撤销用快照：入库前的这道题原样留一份（防误触「保存并入库」）
       const snap = JSON.parse(JSON.stringify(draft));
       const qid = await saveDraftOne(draft, s, assetId);
+      // v1.61.0：入库也进通用历史栈——记下题库里那道题的完整 doc，撤销时删、恢复时按原 id 写回
+      let savedDoc = null;
+      if (qid) { try { savedDoc = await DB.get('questions', qid); } catch (e) {} }
+      if (savedDoc) S.hist.docs[qid] = savedDoc;
+      histPush(qid, savedDoc);
       S.lastSave = qid ? { id: qid, draft: snap, index: S.drafts.indexOf(draft), session: s } : null;
       // 入库后这张卡会被移除：先记下它的位置，render 后下一题正好顶到原位，不跳
       const savedCardEl = document.querySelector('[data-act="draft:saveOne"][data-i="' + (+d.i) + '"]');
@@ -9946,9 +10027,12 @@
         return;
       }
       storeDraft();
-      UI.toast('已入库 1 道，剩 ' + S.drafts.length + ' 道（撤销点题卡右边「↶ 撤销上一题入库」）', 3000);
+      UI.toast('已入库 1 道，剩 ' + S.drafts.length + ' 道（撤销/恢复点题卡右边「↶ 撤销 / ↷ 恢复」）', 3000);
       await render();
     },
+    /* v1.61.0：通用撤销/恢复（确认页所有改动） */
+    'hist:undo': async function () { await histUndo(); },
+    'hist:redo': async function () { await histRedo(); },
     /* v1.53.0：关掉撤销条（不再给撤销机会，但不撤销已入库的题） */
     'undo:saveHide': function () {
       S.lastSave = null;
@@ -10006,6 +10090,7 @@
       const sel = Object.keys(S.poolSel || {}).map(Number).sort(function (a, b) { return a - b; });
       if (!sel.length) { UI.toast('先点图形选中要配的'); return; }
       const srcs = sel.map(function (pi) { return s.imgPool[pi]; }).filter(Boolean);
+      histPush();   // v1.61.0
       poolAssignSrcs(i, srcs);
       poolMarkManual(srcs);
       S.poolSel = {};
@@ -10021,6 +10106,7 @@
       const srcs = sel.map(function (pi) { return s.imgPool[pi]; }).filter(Boolean);
       const ok = await UI.confirm('删除选中的 ' + srcs.length + ' 张图形？它们会从所有题和图形列表中移除。');
       if (!ok) return;
+      histPush();   // v1.61.0
       s.imgPool = s.imgPool.filter(function (src) { return srcs.indexOf(src) < 0; });
       S.drafts.forEach(function (dd) {
         dd.images = (dd.images || []).filter(function (src) { return srcs.indexOf(src) < 0; });
@@ -10120,6 +10206,7 @@
     'draft:rimg': async function (d) {
       const draft = S.drafts[+d.i];
       if (!draft) return;
+      histPush();   // v1.61.0
       (draft.images || []).splice(+d.k, 1);
       await render();
     },
@@ -10130,6 +10217,7 @@
       const order = (d.order || '').split(',').map(Number);
       const imgs = order.map(function (k) { return draft.images[k]; }).filter(Boolean);
       if (imgs.length !== draft.images.length) return;
+      histPush();   // v1.61.0
       draft.images = imgs;
       storeDraft();
       render();
@@ -10747,6 +10835,7 @@
     'draft:ansPick': function (d) {
       const i = +d.i, draft = S.drafts[i];
       if (!draft) return;
+      histPush();   // v1.61.0
       draft.answer = choiceToggle(draft.answer, d.v);
       draft.answerPick = true;
       const inp = document.querySelector('[data-draft-ans="' + i + '"]');
